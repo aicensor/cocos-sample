@@ -1,0 +1,13 @@
+{
+  "ver": "4.0.24",
+  "importer": "typescript",
+  "imported": true,
+  "uuid": "36079713-1a14-4057-8a10-296e0e54e68a",
+  "files": [],
+  "subMetas": {},
+  "userData": {
+    "importerSettings": 7,
+    "moduleId": "project:///assets/Scripts/LoadingManager.js",
+    "simulateGlobals": []
+  }
+}

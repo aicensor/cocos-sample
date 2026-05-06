@@ -1,0 +1,14 @@
+# Cocos Creator generated
+MobakClient/temp/
+MobakClient/library/
+MobakClient/build/
+MobakClient/node_modules/
+MobakClient/local/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/

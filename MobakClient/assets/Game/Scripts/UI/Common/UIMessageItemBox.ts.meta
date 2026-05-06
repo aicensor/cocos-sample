@@ -1,0 +1,13 @@
+{
+  "ver": "4.0.24",
+  "importer": "typescript",
+  "imported": true,
+  "uuid": "6d64e3b0-3606-47b2-9839-274b08598dc9",
+  "files": [],
+  "subMetas": {},
+  "userData": {
+    "importerSettings": 7,
+    "moduleId": "project:///assets/Scripts/UI/Common/UIMessageBox.js",
+    "simulateGlobals": []
+  }
+}

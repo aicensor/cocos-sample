@@ -1,0 +1,90 @@
+
+Spain_2D.png
+size: 1099,1029
+format: RGBA8888
+filter: Linear,Linear
+repeat: none
+Body
+  rotate: false
+  xy: 2, 304
+  size: 380, 723
+  orig: 380, 723
+  offset: 0, 0
+  index: -1
+Cloth1
+  rotate: true
+  xy: 655, 440
+  size: 237, 442
+  orig: 237, 442
+  offset: 0, 0
+  index: -1
+Cloth2
+  rotate: false
+  xy: 655, 3
+  size: 209, 435
+  orig: 209, 435
+  offset: 0, 0
+  index: -1
+Cloth3
+  rotate: false
+  xy: 384, 339
+  size: 269, 338
+  orig: 269, 338
+  offset: 0, 0
+  index: -1
+Eye
+  rotate: true
+  xy: 1072, 765
+  size: 68, 19
+  orig: 68, 19
+  offset: 0, 0
+  index: -1
+Knife
+  rotate: false
+  xy: 384, 679
+  size: 585, 348
+  orig: 585, 348
+  offset: 0, 0
+  index: -1
+Left Arm
+  rotate: false
+  xy: 337, 2
+  size: 183, 300
+  orig: 183, 300
+  offset: 0, 0
+  index: -1
+Leg
+  rotate: true
+  xy: 866, 158
+  size: 280, 227
+  orig: 282, 235
+  offset: 1, 1
+  index: -1
+Ribbon1
+  rotate: true
+  xy: 866, 21
+  size: 135, 78
+  orig: 138, 83
+  offset: 0, 4
+  index: -1
+Ribbon2
+  rotate: true
+  xy: 971, 764
+  size: 69, 99
+  orig: 69, 99
+  offset: 0, 0
+  index: -1
+Right Arm
+  rotate: true
+  xy: 2, 2
+  size: 300, 333
+  orig: 300, 333
+  offset: 0, 0
+  index: -1
+face
+  rotate: false
+  xy: 971, 835
+  size: 125, 192
+  orig: 125, 192
+  offset: 0, 0
+  index: -1
