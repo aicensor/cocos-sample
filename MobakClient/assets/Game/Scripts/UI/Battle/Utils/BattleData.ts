@@ -703,6 +703,9 @@ export class BattleData {
                 //     +'，是否计算预测状态='+isCalculationPredictionStateFlag);
                 // }
                     if(inventory) inventory.active = false;
+                    if(character === BattleManager.Instance.currentCharacter){
+                      console.log(`[FRAME] frameId=${this.executeFrameId} pred=${isPrediction?1:0} stateVal=${isReadStateValueFlag?1:0} predState=${isCalculationPredictionStateFlag?1:0} angle=${angle} optV2/3/4=(${frameHandle.optValue2|0},${frameHandle.optValue3|0},${frameHandle.optValue4|0}) optV5=${frameHandle.optValue5} preLP=(${character.logicPosition.x|0},${character.logicPosition.z|0}) preRP=(${LogicRenderConvert.RenderToLogic_Value(character.renderPosition.x)|0},${LogicRenderConvert.RenderToLogic_Value(character.renderPosition.z)|0}) standalone=${BattleGlobal.isStandaloneFlag?1:0}`);
+                    }
                     character.Move(angle, character.attributes.Speed.toNumber(), isPrediction, isUpdateRendering, undefined, logicX, logicY, logicZ, isReadStateValueFlag, isCalculationPredictionStateFlag);
                     let duration = Date.now() - this.lastExecuteTime5;
                     this.executeCount++;

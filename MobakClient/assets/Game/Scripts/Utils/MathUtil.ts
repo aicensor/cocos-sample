@@ -296,11 +296,22 @@ export class MathUtil{
 		}
 		// //console.log('碰撞了')
 
-		let distance = Math.floor(Math.sqrt(sqrDistance));
+		// 使用整数平方根近似，确保跨平台确定性
+		let distance = Math.round(Math.sqrt(sqrDistance));
+		if (distance < 1) distance = 1; // 避免除零
+		let penetration = _radius - distance; // 穿透深度
+		if (penetration < 1) penetration = 1; // 最小推出1单位防止卡边
+		// 使用角度查表获取方向(rockerSpeeds值域为-100~100，需除以100归一化)
 		let _angle = MathUtil.Angle(MathUtil.vec2Subtract(_p , _c));
-		let amendDis = 1 + (_radius - distance)/100;
 		let rockerSpeedVo = DataManager.Instance.rockerSpeeds[_angle];
-		_amend.set(Math.floor(amendDis * rockerSpeedVo.x), 0, Math.floor(amendDis * rockerSpeedVo.y));
+		let ax = Math.round(penetration * rockerSpeedVo.x / 100);
+		let az = Math.round(penetration * rockerSpeedVo.y / 100);
+		// 保证至少推出1单位
+		if (ax === 0 && az === 0) {
+			ax = rockerSpeedVo.x > 0 ? 1 : (rockerSpeedVo.x < 0 ? -1 : 0);
+			az = rockerSpeedVo.y > 0 ? 1 : (rockerSpeedVo.y < 0 ? -1 : 0);
+		}
+		_amend.set(ax, 0, az);
 		return true;
   }
 
@@ -359,8 +370,37 @@ export class MathUtil{
 	}
 
 	private static collideCircleAndRectRotateReviseTempVec3 = new Vec3();
+
+	/**
+	 * 矩形角点 MTV：在角点圆形重叠区时沿最近的轴推出（保留切向滑动）
+	 * signX: 角点在矩形哪一侧（+1=右, -1=左）；signZ: +1=上, -1=下
+	 * 返回 false 表示实际未与角点圆形相交（局部坐标系下）
+	 */
+	private static resolveRectCornerMTV(_c1:Vec3, cornerX:number, cornerZ:number, _radius:number, _amend:Vec3, signX:number, signZ:number):boolean {
+		let dxOff = (_c1.x - cornerX) * signX;
+		let dzOff = (_c1.z - cornerZ) * signZ;
+		let R2 = _radius * _radius;
+		let D2 = dxOff * dxOff + dzOff * dzOff;
+		if (D2 >= R2) {
+			_amend.set(0, 0, 0);
+			return false;
+		}
+		// 几何脱离距离（不加额外 +1 epsilon），与侧边分支的 (rrx - _c1.x) 保持一致，
+		// 避免相邻矩形接缝处把玩家额外弹出 1 单位。仅在四舍五入塌缩为 0 时兜底为 1。
+		let dxClear = Math.round(Math.sqrt(R2 - dzOff * dzOff)) - dxOff;
+		let dzClear = Math.round(Math.sqrt(R2 - dxOff * dxOff)) - dzOff;
+		if (dxClear < 1) dxClear = 1;
+		if (dzClear < 1) dzClear = 1;
+		if (dxClear <= dzClear) {
+			_amend.set(dxClear * signX, 0, 0);
+		} else {
+			_amend.set(0, 0, dzClear * signZ);
+		}
+		return true;
+	}
+
   /**
-   * 圆形和旋转矩形碰撞， 带修正 
+   * 圆形和旋转矩形碰撞， 带修正
    * @param _c1    圆坐标
    * @param _radius1 圆半径
    * @param _rCenter  矩形坐标
@@ -376,6 +416,7 @@ export class MathUtil{
 		
 	_amend.set(0, 0, 0);
 		//Debug.Log("_dir   "  + _dir);
+		_dir = Math.round(_dir) % 360; // 确保整数角度，跨平台确定性
 		let radian = this.getRadianByAngle(_dir);
 		let X = _rCenter.x * Math.cos(radian) + _rCenter.z * Math.sin(radian);
 
@@ -383,14 +424,14 @@ export class MathUtil{
 
 		//Debug.Log("x " + X);
 		//Debug.Log("z " + Z);
-		_rCenter.x = Math.floor(X);
-		_rCenter.z = Math.floor(Z);
+		_rCenter.x = Math.round(X);
+		_rCenter.z = Math.round(Z);
 		X = _c1.x * Math.cos(radian) + _c1.z * Math.sin(radian);
 
 		Z = -_c1.x * Math.sin(radian) + _c1.z * Math.cos(radian);
 
-		_c1.x = Math.floor(X);
-		_c1.z = Math.floor(Z);
+		_c1.x = Math.round(X);
+		_c1.z = Math.round(Z);
 
 		/*
 			*l:左
@@ -431,19 +472,17 @@ export class MathUtil{
 		{
 			if (_c1.z > ty)
 			{
-				//左上角的顶点矩形里
-				let _ltPoint = this.collideCircleAndRectRotateReviseTempVec3.set(lx, 0, ty);
-				return MathUtil.CollidePointAndCircleRevise(_c1, _ltPoint, _radius1, _amend);
+				//左上角顶点圆区: 沿最近轴推出，避免径向推回滑动方向
+				if (!MathUtil.resolveRectCornerMTV(_c1, lx, ty, _radius1, _amend, -1, 1)) return false;
 			}
 			else if (_c1.z < by)
 			{
-				//左下角的顶点矩形里
-				let _lbPoint = this.collideCircleAndRectRotateReviseTempVec3.set(lx, 0, by);
-				return MathUtil.CollidePointAndCircleRevise(_c1, _lbPoint, _radius1, _amend);
+				//左下角顶点圆区
+				if (!MathUtil.resolveRectCornerMTV(_c1, lx, by, _radius1, _amend, -1, -1)) return false;
 			}
 			else
 			{
-				//左侧矩形
+				//左侧矩形: 推到左边界外
 				_amend.set(llx - _c1.x, 0, 0);
 			}
 		}
@@ -451,19 +490,17 @@ export class MathUtil{
 		{
 			if (_c1.z > ty)
 			{
-				//右上角的顶点矩形里
-				let _rtPoint = this.collideCircleAndRectRotateReviseTempVec3.set(rx, 0, ty);
-				return MathUtil.CollidePointAndCircleRevise(_c1, _rtPoint, _radius1, _amend);
+				//右上角顶点圆区
+				if (!MathUtil.resolveRectCornerMTV(_c1, rx, ty, _radius1, _amend, 1, 1)) return false;
 			}
 			else if (_c1.z < by)
 			{
-				//右下角的顶点矩形里
-				let _rbPoint = this.collideCircleAndRectRotateReviseTempVec3.set(rx, 0, by);
-				return MathUtil.CollidePointAndCircleRevise(_c1, _rbPoint, _radius1, _amend);
+				//右下角顶点圆区
+				if (!MathUtil.resolveRectCornerMTV(_c1, rx, by, _radius1, _amend, 1, -1)) return false;
 			}
 			else
 			{
-				//右侧矩形
+				//右侧矩形: 推到右边界外
 				_amend.set(rrx - _c1.x, 0, 0);
 			}
 		}
@@ -481,34 +518,28 @@ export class MathUtil{
 			}
 			else
 			{
-				//矩形内
-				let _rtPoint = this.collideCircleAndRectRotateReviseTempVec3.set(rx, 0, ty);
-				let _rtAngle = MathUtil.Angle(MathUtil.vec2Subtract(_rtPoint , _rCenter));
-				let _ltAngle = 180 - _rtAngle;
-				let _lbAngle = 180 + _rtAngle;
-				let _rbAngel = 360 - _rtAngle;
+				//矩形内 - 推向最近的边
+				let distToLeft = _c1.x - llx;
+				let distToRight = rrx - _c1.x;
+				let distToBottom = _c1.z - bby;
+				let distToTop = tty - _c1.z;
+				let minDist = Math.min(distToLeft, distToRight, distToBottom, distToTop);
 
-				let circleAngle = MathUtil.Angle(MathUtil.vec2Subtract(_c1 , _rCenter));//圆心和矩形中心的角度
-
-				if (circleAngle > _rbAngel)
+				if (minDist === distToLeft)
 				{
-					_amend.set(rrx - _c1.x, 0, 0);
+					_amend.set(-distToLeft, 0, 0);
 				}
-				else if (circleAngle > _lbAngle)
+				else if (minDist === distToRight)
 				{
-					_amend.set(0, 0, bby - _c1.z);
+					_amend.set(distToRight, 0, 0);
 				}
-				else if (circleAngle > _ltAngle)
+				else if (minDist === distToBottom)
 				{
-					_amend.set(llx - _c1.x, 0, 0);
-				}
-				else if (circleAngle > _rtAngle)
-				{
-					_amend.set(0, 0, tty - _c1.z);
+					_amend.set(0, 0, -distToBottom);
 				}
 				else
 				{
-					_amend.set(rrx - _c1.x, 0, 0);
+					_amend.set(0, 0, distToTop);
 				}
 			}
 		}
@@ -519,9 +550,13 @@ export class MathUtil{
 
 			  Z = -_amend.x * Math.sin(radian2) +_amend.z * Math.cos(radian2);
 
-			_amend.x = Math.floor(X);
-			_amend.z = Math.floor(Z);
- 
+			// 使用Math.round避免截断，并保证最小推出量为1防止卡边
+			_amend.x = Math.round(X);
+			_amend.z = Math.round(Z);
+			if (_amend.x === 0 && _amend.z === 0) {
+				_amend.x = X > 0 ? 1 : (X < 0 ? -1 : 0);
+				_amend.z = Z > 0 ? 1 : (Z < 0 ? -1 : 0);
+			}
 
 		}
 		// _amend.x = -_amend.x;

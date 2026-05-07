@@ -493,6 +493,16 @@ export class Creature implements IStateRollback {
     if (this.battleAttribute.CanMoveCount > 0 && (isAiMove || (!this.IsDisplacementing && !this.isTuiKaiing && !this.isRepeling && !this.IsFollowingCaster))) {  //不能移动并且非位移中
       return false;
     }
+    // —— 诊断：跟踪玩家 logicPosition 每次写入，找出谁在帧间回退位置
+    if (!isPrediction && this === BattleManager.Instance.currentCharacter) {
+      let oldX = this.logicPosition.x | 0;
+      let oldZ = this.logicPosition.z | 0;
+      let dx = (logicX | 0) - oldX;
+      let dz = (logicZ | 0) - oldZ;
+      if (Math.abs(dx) > 5 || Math.abs(dz) > 5) {
+        console.log(`[L>R] writer dx=${dx} dz=${dz} old=(${oldX},${oldZ}) new=(${logicX|0},${logicZ|0}) ai=${isAiMove?1:0} flash=${isFlash?1:0} stack=`, new Error().stack?.split('\n').slice(2,6).join(' | '));
+      }
+    }
     if (!isPrediction) {  //非预测
       this.logicPosition.set(logicX, logicY, logicZ);
     }
