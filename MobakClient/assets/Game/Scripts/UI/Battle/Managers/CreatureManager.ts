@@ -32,6 +32,18 @@ export class CreatureManager implements IStateRollback{
     public removeCreatureMap=new HashMap();
     public idx:number=0;
 
+    // [PERF/DETERMINISM] Parallel ordered list of all live creatures.
+    // The previous hot paths iterated `for (let entityId in creatureMap.data)`
+    // which (a) has engine-defined iteration order on plain objects (V8
+    // sorts integer-like keys numerically but the contract is not part
+    // of ES until ES2015 Map, and creatureMap.data is a Map being USED
+    // as a plain object via bracket notation — see HashMap.ts), and
+    // (b) doesn't let V8 specialize the loop. CLAUDE.md explicitly bans
+    // `for...in` on non-array objects for determinism. We now maintain
+    // an insertion-order array in lockstep with creatureMap, and walk
+    // that array everywhere the iteration order matters.
+    public orderedCreatureList: Array<Creature> = [];
+
     public Clear(){
         //移除生物血条节点
         // let creatureData = this.creatureMap.data;
@@ -41,21 +53,27 @@ export class CreatureManager implements IStateRollback{
         // }
 
         // added by kky1106 for ram test
-        let creatureData = this.creatureMap.data;
-        for(let entityId in creatureData){
-            let creature = this.creatureMap.get(entityId) as Creature;
-            creature.clear();
+        // [DETERMINISM] Use the ordered list instead of `for...in` so the
+        // walk order is identical on every client / engine.
+        for (let i = 0; i < this.orderedCreatureList.length; i++) {
+            this.orderedCreatureList[i].clear();
         }
 
-        creatureData = this.removeCreatureMap.data;
-        for(let entityId in creatureData){
-            let creature = this.creatureMap.get(entityId) as Creature;
-            creature.clear();
+        // [DETERMINISM] removeCreatureMap has no parallel ordered list
+        // (it's a small holding pen for despawned creatures, not on any
+        // hot path). Walk it via numerically-sorted keys so the order is
+        // platform-stable.
+        let removeKeys = this.removeCreatureMap.keys();
+        removeKeys.sort((a, b) => Number(a) - Number(b));
+        for (let i = 0; i < removeKeys.length; i++) {
+            let creature = this.creatureMap.get(removeKeys[i]) as Creature;
+            if (creature) creature.clear();
         }
         // ---end
 
         this.creatureMap.clear();
         this.removeCreatureMap.clear();
+        this.orderedCreatureList.length = 0;
         this.idx=0;
     }
 
@@ -77,6 +95,9 @@ export class CreatureManager implements IStateRollback{
         creature.entityId = idx;
         node.entityId = idx;
         this.creatureMap.put(idx, creature);
+        // [PERF/DETERMINISM] Mirror into the ordered list. Insertion order
+        // is identical on every client (drives lockstep AddCreature calls).
+        this.orderedCreatureList.push(creature);
         // console.log('idx='+idx+',name='+creature.node.name)
         //添加血条
         UIWorldElementManager.Instance.AddCharacterHpBar(node, creature);
@@ -92,6 +113,15 @@ export class CreatureManager implements IStateRollback{
      */
     public RemoveCreature(entityId:number){
         this.creatureMap.remove(entityId);
+        // [PERF/DETERMINISM] Drop from the ordered list as well. Linear
+        // scan is fine — RemoveCreature is rare (death/despawn) and the
+        // list is small (<= a few dozen creatures per match).
+        for (let i = 0; i < this.orderedCreatureList.length; i++) {
+            if (this.orderedCreatureList[i].entityId == entityId) {
+                this.orderedCreatureList.splice(i, 1);
+                break;
+            }
+        }
         //移除碰撞管理器生物
         let creatureList = CollisionCheckManager.Instance.creatureList;
         for(let i=0; i < creatureList.length; i++){
@@ -119,10 +149,10 @@ export class CreatureManager implements IStateRollback{
     }
 
     public update(){
-        let creatureData = this.creatureMap.data;
-        for(let entityId in creatureData){
-            let creature = this.creatureMap.get(entityId) as Creature;
-            creature.update();
+        // [DETERMINISM/PERF] Ordered-list walk replaces for...in.
+        let list = this.orderedCreatureList;
+        for (let i = 0; i < list.length; i++) {
+            list[i].update();
         }
     }
 
@@ -132,12 +162,10 @@ export class CreatureManager implements IStateRollback{
      */
     public GetCountByClass(characterClass:string):number{
         let count:number = 0;
-        let creatureData = this.creatureMap.data;
-        for(let entityId in creatureData){
-          let creature = this.creatureMap.get(entityId) as Creature;
-          if(creature.characterDefine.Class == characterClass){  
-              count++;
-          }
+        // [DETERMINISM/PERF] Ordered-list walk replaces for...in.
+        let list = this.orderedCreatureList;
+        for (let i = 0; i < list.length; i++) {
+            if (list[i].characterDefine.Class == characterClass) count++;
         }
         return count;
     }
@@ -147,12 +175,14 @@ export class CreatureManager implements IStateRollback{
      * @param characterClass 
      */
      public GetCreatureByClassTeamType2(characterClass:string, teamType2:TeamType2) : Creature{
-        let creatureData = this.creatureMap.data;
-        for(let entityId in creatureData){
-          let creature = this.creatureMap.get(entityId) as Creature;
-          if(creature.characterDefine.Class == characterClass && creature.teamType2 == teamType2){  
-            return creature;
-          }
+        // [DETERMINISM/PERF] Ordered-list walk replaces for...in.
+        // First-match return is stable across clients now.
+        let list = this.orderedCreatureList;
+        for (let i = 0; i < list.length; i++) {
+            let c = list[i];
+            if (c.characterDefine.Class == characterClass && c.teamType2 == teamType2) {
+                return c;
+            }
         }
         return null;
     }
@@ -162,13 +192,15 @@ export class CreatureManager implements IStateRollback{
      * @param characterClass 
      */
      public GetCreatureByTeamType2(teamType2:TeamType2) : Array<Creature>{
+        // [DETERMINISM/PERF] Ordered-list walk replaces for...in. Order of
+        // the returned list is now deterministic across clients — matters
+        // because callers index into the returned array for "first match"
+        // semantics (target picking, formation slot assignment, etc.).
         let creatureList = new Array<Creature>();  //生物集合
-        let creatureData = this.creatureMap.data;
-        for(let entityId in creatureData){
-          let creature = this.creatureMap.get(entityId) as Creature;
-          if(creature.teamType2 == teamType2){  
-            creatureList.push(creature);
-          }
+        let list = this.orderedCreatureList;
+        for (let i = 0; i < list.length; i++) {
+            let c = list[i];
+            if (c.teamType2 == teamType2) creatureList.push(c);
         }
         return creatureList;
     }
@@ -211,11 +243,54 @@ export class CreatureManager implements IStateRollback{
             this.emptyList.length = 0;
         }
 
-        let creatureMap = CreatureManager.Instance.creatureMap;
-        let creatureData = creatureMap.data;
-        for (let entityId in creatureData) 
-        {
-            let creature = creatureMap.get(entityId) as Creature;
+        // [PERF] Broadphase: build the query AABB once, in logic units.
+        // For a circle query that's just the [px-r, pz-r, px+r, pz+r]
+        // box. For a rect query, rotate four local corners through the
+        // integer rockerSpeeds[] table (same convention used everywhere
+        // else in the codebase for deterministic rotation) and take the
+        // min/max. In the per-creature loop below, four integer compares
+        // reject any creature whose own AABB can't possibly overlap the
+        // query — and that's the vast majority of the creature list.
+        let queryMinX: number, queryMaxX: number, queryMinZ: number, queryMaxZ: number;
+        if (shapeType == ShapeType.circle) {
+            queryMinX = positionX - radius; queryMaxX = positionX + radius;
+            queryMinZ = positionZ - radius; queryMaxZ = positionZ + radius;
+        } else { // rect
+            let halfW = (width || 0) / 2;
+            let halfH = (height || 0) / 2;
+            let theta = Math.round(360 - (rectAngle || 0));
+            theta = ((theta % 360) + 360) % 360;
+            let v = DataManager.Instance.rockerSpeeds[theta];
+            if (v) {
+                let sinX100 = v.x;
+                let cosX100 = v.y;
+                queryMinX = Number.POSITIVE_INFINITY; queryMinZ = Number.POSITIVE_INFINITY;
+                queryMaxX = Number.NEGATIVE_INFINITY; queryMaxZ = Number.NEGATIVE_INFINITY;
+                for (let sx = -1; sx <= 1; sx += 2) {
+                    for (let sz = -1; sz <= 1; sz += 2) {
+                        let lx = sx * halfW;
+                        let lz = sz * halfH;
+                        let wx = Math.round(positionX + (lx * cosX100 - lz * sinX100) / 100);
+                        let wz = Math.round(positionZ + (lx * sinX100 + lz * cosX100) / 100);
+                        if (wx < queryMinX) queryMinX = wx;
+                        if (wx > queryMaxX) queryMaxX = wx;
+                        if (wz < queryMinZ) queryMinZ = wz;
+                        if (wz > queryMaxZ) queryMaxZ = wz;
+                    }
+                }
+            } else {
+                // rockerSpeeds miss: fall back to a 45°-rotated worst case.
+                let half = Math.max(halfW, halfH);
+                queryMinX = positionX - half; queryMaxX = positionX + half;
+                queryMinZ = positionZ - half; queryMaxZ = positionZ + half;
+            }
+        }
+
+        // [DETERMINISM/PERF] Ordered-list walk replaces `for...in` on
+        // creatureMap.data. Same iteration order on every client.
+        let list = this.orderedCreatureList;
+        for (let i = 0; i < list.length; i++) {
+            let creature = list[i];
             if(creature.IsDeath || ((!buffType || buffType != BuffType.MoveTreatmentFormation) && creature.isRetreat)){  //死亡、隐退
                 continue;
             }
@@ -225,35 +300,44 @@ export class CreatureManager implements IStateRollback{
             if(!isAttackStealth && useTo == 1 && creature.battleAttribute.StealthCount > 0) {  //查找目标，已经隐身
                 continue;
             }
-            let isCollision:boolean=false;  //是否碰撞 
-            let targetShape = creature.characterDefine.Shape.toString();
+
+            // [PERF] Cheap AABB reject — pad query bounds by the creature's
+            // own extent so we don't false-reject a creature whose edge is
+            // touching the query box. Same `_maxExtentLogic` value the
+            // narrow-phase MTV below would otherwise have to compute.
+            let cx = creature.logicPosition.x;
+            let cz = creature.logicPosition.z;
+            let cExt = creature._maxExtentLogic;
+            if (cx + cExt < queryMinX) continue;
+            if (cx - cExt > queryMaxX) continue;
+            if (cz + cExt < queryMinZ) continue;
+            if (cz - cExt > queryMaxZ) continue;
+
+            let isCollision:boolean=false;  //是否碰撞
           if(shapeType == ShapeType.circle){    //圆
-            if(targetShape==ShapeType[ShapeType.circle]){  //生物为圆形
+            if(creature._isShapeCircle){  //生物为圆形
                 //两个圆形碰撞检测
-                if(creature.Distance3(positionX, positionZ) < LogicRenderConvert.RenderToLogic_Value(creature.characterDefine.Radius) + radius){
+                // [PERF] Cached _radiusLogic instead of per-iteration
+                // RenderToLogic_Value(...).
+                if(creature.Distance3(positionX, positionZ) < creature._radiusLogic + radius){
                     isCollision=true;
                 }
-            }else if(targetShape==ShapeType[ShapeType.rect]){  //生物为矩形
+            }else if(creature._isShapeRect){  //生物为矩形
                 //矩形和圆形碰撞检测
                 this.tempVec3.set(positionX, 0, positionZ);
-                isCollision=MathUtil.CollideCircleAndRectRotateRevise(this.tempVec3, radius, creature.CollisionTempVec3, LogicRenderConvert.RenderToLogic_Value(creature.characterDefine.Width), LogicRenderConvert.RenderToLogic_Value(creature.characterDefine.Long_),  creature._amend, 360-creature.logicRotation.y);
+                isCollision=MathUtil.CollideCircleAndRectRotateRevise(this.tempVec3, radius, creature.CollisionTempVec3, creature._widthLogic, creature._lengthLogic,  creature._amend, 360-creature.logicRotation.y);
             }
           }else if(shapeType == ShapeType.rect){  //矩形
-            if(targetShape==ShapeType[ShapeType.circle]){  //生物为圆形
+            if(creature._isShapeCircle){  //生物为圆形
                 let myLogicPosition = creature.CollisionTempVec3;
                 this.tempVec3.set(positionX, 0, positionZ);
-                isCollision=MathUtil.CollideCircleAndRectRotateRevise(myLogicPosition, LogicRenderConvert.RenderToLogic_Value(creature.characterDefine.Radius), this.tempVec3, width, height,  creature._amend, 360-rectAngle);
-                // if(isCollision){
-                //   console.log('myLogicPosition='+myLogicPosition+'，Radius='+LogicRenderConvert.RenderToLogic_Value(creature.characterDefine.Radius)+'，tempVec3='+this.tempVec3+'， width='+ width+'，height='+ height+'，_amend='+  creature._amend)
-                // }
-                // console.log('圆和矩形碰撞检测结果：'+isCollision)
-            }else if(targetShape==ShapeType[ShapeType.rect]){  //生物为矩形
-                let myLogicPosition = creature.CollisionTempVec3; 
-                isCollision=MathUtil.rectInRect(myLogicPosition.x, myLogicPosition.z, LogicRenderConvert.RenderToLogic_Value(creature.characterDefine.Width), LogicRenderConvert.RenderToLogic_Value(creature.characterDefine.Long_), 360-creature.logicRotation.y,
+                isCollision=MathUtil.CollideCircleAndRectRotateRevise(myLogicPosition, creature._radiusLogic, this.tempVec3, width, height,  creature._amend, 360-rectAngle);
+            }else if(creature._isShapeRect){  //生物为矩形
+                let myLogicPosition = creature.CollisionTempVec3;
+                isCollision=MathUtil.rectInRect(myLogicPosition.x, myLogicPosition.z, creature._widthLogic, creature._lengthLogic, 360-creature.logicRotation.y,
                 positionX, positionZ, width, height, 360-rectAngle);
-                // console.log('矩形和矩形碰撞检测结果：'+isCollision)
             }
-          } 
+          }
             if(isCollision) {  //碰撞
                 //计算到检测点的距离
                 creature.dir = creature.Distance3(positionX, positionZ);
@@ -404,8 +488,17 @@ export class CreatureManager implements IStateRollback{
         let creatureDataRecordMap = DeseTypeConve.conveHashMap(data.creatureMap);
         let creatureDataRecord = creatureDataRecordMap.data;
         if(creatureDataRecord){
-            for (let key in creatureDataRecord) {
-              let entityId = Number(key);
+            // [DETERMINISM] Sort record keys numerically before iterating.
+            // The previous `for (let key in creatureDataRecord)` relied on
+            // engine-defined object iteration order. Monster creation
+            // below can consume the seeded RNG (spawn position randoms)
+            // and assign entityIds, so a non-deterministic key order here
+            // could give two clients different RNG draws for the same
+            // monster — a textbook desync trigger.
+            let keys = creatureDataRecordMap.keys();
+            keys.sort((a, b) => Number(a) - Number(b));
+            for (let k = 0; k < keys.length; k++) {
+              let entityId = Number(keys[k]);
               let creatureRecord = creatureDataRecordMap.get(entityId) as CreatureRecord;
               let creature = this.GetCreature(entityId);
             //   console.log('rollback SpawnId='+creatureRecord.SpawnId+'，entityId='+entityId,creature)
@@ -419,21 +512,21 @@ export class CreatureManager implements IStateRollback{
                 }else if(creatureRecord.defineId == callMonster.characterId){  //是召唤怪
                     callMonster.create(creatureRecord.teamType2, creatureRecord.entityId);
                 }
-              }              
+              }
             }
             console.log('回滚所有生物对象状态 回滚缓存数据id=',creatureDataRecordMap.keys(),'，已创建生物数据id=',this.creatureMap.keys())
             // console.log('回滚所有生物对象状态 总数量='+stateData.creatureManagerRecord.creatureMap.length+'，已创建数量='+CreatureManager.Instance.creatureMap.length)
             //标注下，之所需要循环两次，需要确保上面所有创建的生物已经加入到map中了，因为下面回滚的时候可能需要根据生物实体id进行查询
-            for (let key in creatureDataRecord) {
-              let entityId = Number(key);
+            for (let k = 0; k < keys.length; k++) {
+              let entityId = Number(keys[k]);
               let creatureRecord = creatureDataRecordMap.get(entityId) as CreatureRecord;
               let creature = this.GetCreature(entityId);
               if(creature){
                 creature.rollback(creatureRecord);
               }
             }
-        }  
+        }
         this.idx = data.idx;
-    }    
+    }
 
 }

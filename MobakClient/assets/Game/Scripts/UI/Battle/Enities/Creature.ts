@@ -77,6 +77,20 @@ export class Creature implements IStateRollback {
 
   public entityId: number;  //实体id
   public characterDefine: CharacterDefine;  //角色配置
+  // [PERF] Cached logic-unit geometry. Populated once in the constructor
+  // after characterDefine is assigned. Reading these saves a
+  // `LogicRenderConvert.RenderToLogic_Value(...)` call (multiply +
+  // Math.floor) per access — and these defines are read many times per
+  // frame from collision / AoE / hit-detection paths. _isShapeCircle /
+  // _isShapeRect cache the result of the existing
+  // `Shape.toString() == ShapeType[Shape.circle|rect]` comparison so hot
+  // loops don't keep doing the enum reverse-lookup string compare.
+  public _radiusLogic: number = 0;
+  public _widthLogic: number = 0;
+  public _lengthLogic: number = 0;
+  public _maxExtentLogic: number = 0;     // = _radiusLogic for circles, max(width,length) for rects — broadphase pad
+  public _isShapeCircle: boolean = false;
+  public _isShapeRect: boolean = false;
   public teamType2: TeamType2; //队伍类型
   public node: Node;  //节点对象
   public logicPosition: Vec3 = new Vec3();   //逻辑位置
@@ -195,6 +209,18 @@ export class Creature implements IStateRollback {
     this.teamType2 = teamType2;
     this.node = node;
     this.characterDefine = define;
+    // [PERF] Populate cached logic-unit geometry. characterDefine fields
+    // don't change after assignment, so this runs exactly once. Same
+    // RenderToLogic_Value calls the original hot paths used, so values
+    // are bit-identical (Math.floor(value * 1000)).
+    this._radiusLogic = LogicRenderConvert.RenderToLogic_Value(define.Radius);
+    this._widthLogic = LogicRenderConvert.RenderToLogic_Value(define.Width);
+    this._lengthLogic = LogicRenderConvert.RenderToLogic_Value(define.Long_);
+    this._isShapeCircle = define.Shape.toString() == ShapeType[ShapeType.circle];
+    this._isShapeRect = define.Shape.toString() == ShapeType[ShapeType.rect];
+    this._maxExtentLogic = this._isShapeCircle
+        ? this._radiusLogic
+        : Math.max(this._widthLogic, this._lengthLogic);
     // this.animationComponent = node.getComponent(AnimationComponent);
     this.EntityEffectMgr = node.getComponent(EntityEffectManager);
     this.animationController = node.getComponent(animation.AnimationController);

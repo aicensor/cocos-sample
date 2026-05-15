@@ -257,19 +257,15 @@ export class CollisionCheckManager{
             //碰撞检测开始
             let isCollision:boolean=false;  //是否碰撞
             let isReviseMyFlag:boolean=true; //是否修正自己
-            let creatureShape = creature.characterDefine.Shape.toString();
-            let creature2Shape = creature2.characterDefine.Shape.toString();
-            if(creatureShape==ShapeType[ShapeType.circle] && creature2Shape==ShapeType[ShapeType.circle]){  //都为圆形
-                isCollision=MathUtil.CollideCircleAndCircleRevise(myLogicPosition, enemyLogicPosition, LogicRenderConvert.RenderToLogic_Value(creature.characterDefine.Radius), LogicRenderConvert.RenderToLogic_Value(creature2.characterDefine.Radius), creature._amend);
-            }else if(creatureShape==ShapeType[ShapeType.circle] && creature2Shape==ShapeType[ShapeType.rect]){  //自己为圆形、敌方为矩形
-                isCollision=MathUtil.CollideCircleAndRectRotateRevise(myLogicPosition, LogicRenderConvert.RenderToLogic_Value(creature.characterDefine.Radius), enemyLogicPosition, LogicRenderConvert.RenderToLogic_Value(creature2.characterDefine.Width), LogicRenderConvert.RenderToLogic_Value(creature2.characterDefine.Long_), creature._amend, 360-creature2.logicRotation.y);
-                // if(creature.teamType2==TeamType2.Blue){
-                //     creature._amend.x = -creature._amend.x;
-                //     creature._amend.z = -creature._amend.z;
-                // }
-                // console.log('自己为圆形、敌方为矩形 敌方y旋转='+creature2.logicRotation.y)
-            }else if(creatureShape==ShapeType[ShapeType.rect] && creature2Shape==ShapeType[ShapeType.circle]){  //自己为矩形、敌方为圆形                
-                isCollision=MathUtil.CollideCircleAndRectRotateRevise(enemyLogicPosition, LogicRenderConvert.RenderToLogic_Value(creature2.characterDefine.Radius), myLogicPosition, LogicRenderConvert.RenderToLogic_Value(creature.characterDefine.Width), LogicRenderConvert.RenderToLogic_Value(creature.characterDefine.Long_), isReviseMyFlag ? creature._amend : creature2._amend, 360-myLogicRotation.y);
+            // [PERF] Cached shape booleans + cached logic-unit geometry —
+            // replaces .toString() == ShapeType[...] string compares and
+            // per-iteration RenderToLogic_Value(...) conversions.
+            if(creature._isShapeCircle && creature2._isShapeCircle){  //都为圆形
+                isCollision=MathUtil.CollideCircleAndCircleRevise(myLogicPosition, enemyLogicPosition, creature._radiusLogic, creature2._radiusLogic, creature._amend);
+            }else if(creature._isShapeCircle && creature2._isShapeRect){  //自己为圆形、敌方为矩形
+                isCollision=MathUtil.CollideCircleAndRectRotateRevise(myLogicPosition, creature._radiusLogic, enemyLogicPosition, creature2._widthLogic, creature2._lengthLogic, creature._amend, 360-creature2.logicRotation.y);
+            }else if(creature._isShapeRect && creature2._isShapeCircle){  //自己为矩形、敌方为圆形
+                isCollision=MathUtil.CollideCircleAndRectRotateRevise(enemyLogicPosition, creature2._radiusLogic, myLogicPosition, creature._widthLogic, creature._lengthLogic, isReviseMyFlag ? creature._amend : creature2._amend, 360-myLogicRotation.y);
                 // if(creature.teamType2==TeamType2.Blue){
                 //     console.log('镖车角度='+(creature.logicRotation.y))
                 // }
@@ -316,7 +312,11 @@ export class CollisionCheckManager{
             diagHits = [];
         }
 
-        let isCircleShape = creature.characterDefine.Shape.toString() == ShapeType[ShapeType.circle];
+        // [PERF] Cached shape flag instead of per-call .toString() ==
+        // ShapeType[...] string compare. Result is identical (booleans
+        // computed once in the Creature constructor from the same
+        // expression).
+        let isCircleShape = creature._isShapeCircle;
         if (isCircleShape) {
             // 两遍法（角点卡死修复）：
             // Pass A — 干跑收集所有命中的矩形与各自 MTV，不修改任何状态。
@@ -324,7 +324,7 @@ export class CollisionCheckManager{
             //          找不到则退化为旧的逐矩形顺序应用（保持与既有行为一致）。
             // 角点共享处的"两个 MTV 互相打架"是导致玩家被吸住不动的根因，
             // 单一 MTV 一次性脱离两个矩形即可避免两次推回相互抵消的切向位移。
-            let radius = LogicRenderConvert.RenderToLogic_Value(creature.characterDefine.Radius);
+            let radius = creature._radiusLogic;   // [PERF] cached on Creature; was per-call RenderToLogic_Value(Radius)
             let creatureLogicPositionRef = isReadRenderValue ? creature.CollisionTempVec3_2 : creature.CollisionTempVec3;
             this._ensureHitCapacity(rectObstaclesNodeArr.length);
             let hitCount = 0;
@@ -552,21 +552,17 @@ export class CollisionCheckManager{
 
         let isCollision:boolean=false;  //是否碰撞
         // console.log("==musa", rectObstaclesNode.name);
-        let creatureShape = creature.characterDefine.Shape.toString();
-        if(creatureShape==ShapeType[ShapeType.circle]){  //自己为圆形
-            isCollision=MathUtil.CollideCircleAndRectRotateRevise(creatureLogicPosition, LogicRenderConvert.RenderToLogic_Value(creature.characterDefine.Radius), 
+        // [PERF] Cached shape booleans + cached logic-unit geometry.
+        if(creature._isShapeCircle){  //自己为圆形
+            isCollision=MathUtil.CollideCircleAndRectRotateRevise(creatureLogicPosition, creature._radiusLogic,
             this.rectObstaclesLogicPosition, width, long_, creature._amend, 360-this.rectObstaclesLogicRotation.y);
-            // if(this.rectObstaclesLogicRotation.y == 90 && creature.teamType2==TeamType2.Blue){
-            //     creature._amend.x = -creature._amend.x;
-            //     creature._amend.z = -creature._amend.z;
-            // }
             if(isCollision){  //碰撞到了
                 // console.log('碰撞到了，修正位置：' + creature._amend);
-                creature.LogicToRenderPosition(logicX + creature._amend.x, logicY, logicZ + creature._amend.z, isPrediction, isUpdateRendering, isFlash, undefined); 
-            }   
-        }else if(creatureShape==ShapeType[ShapeType.rect]){  //自己为矩形
+                creature.LogicToRenderPosition(logicX + creature._amend.x, logicY, logicZ + creature._amend.z, isPrediction, isUpdateRendering, isFlash, undefined);
+            }
+        }else if(creature._isShapeRect){  //自己为矩形
             creature._amend.set(0, 0, 0);
-            isCollision=MathUtil.rectInRect(logicX, logicZ, LogicRenderConvert.RenderToLogic_Value(creature.characterDefine.Width), LogicRenderConvert.RenderToLogic_Value(creature.characterDefine.Long_), 360-myLogicRotation.y,
+            isCollision=MathUtil.rectInRect(logicX, logicZ, creature._widthLogic, creature._lengthLogic, 360-myLogicRotation.y,
             this.rectObstaclesLogicPosition.x, this.rectObstaclesLogicPosition.z, width, long_, 360-this.rectObstaclesLogicRotation.y);
             if(isCollision){  //碰撞到了
               creature.LogicToRenderPosition(creature.lastLogicPosition.x, creature.lastLogicPosition.y, creature.lastLogicPosition.z, isPrediction, isUpdateRendering, isFlash);
@@ -588,23 +584,20 @@ export class CollisionCheckManager{
         rectObstaclesNode.getWorldPosition(this.rectObstaclesRenderPosition);
         LogicRenderConvert.RenderToLogic_TwoVec3(this.rectObstaclesLogicPosition, this.rectObstaclesRenderPosition);
         rectObstaclesNode.getRotation().getEulerAngles(this.rectObstaclesLogicRotation);
-        // console.log("==musa", rectObstaclesNode.name);
-        let creatureShape = creature.characterDefine.Shape.toString();
-        if(creatureShape==ShapeType[ShapeType.circle]){  //自己为圆形
-            isCollision=MathUtil.CollideCircleAndRectRotateRevise(creatureLogicPosition, LogicRenderConvert.RenderToLogic_Value(creature.characterDefine.Radius), 
+        // [PERF] Cached shape boolean + cached radius. TerrainYDiff
+        // obstacles aren't in the rect-geo cache (separate node tree), so
+        // the getWorldPosition calls above stay.
+        if(creature._isShapeCircle){  //自己为圆形
+            isCollision=MathUtil.CollideCircleAndRectRotateRevise(creatureLogicPosition, creature._radiusLogic,
             this.rectObstaclesLogicPosition, width, long_, creature._amend, 360-this.rectObstaclesLogicRotation.y);
-            // if(this.rectObstaclesLogicRotation.y == 90 && creature.teamType2==TeamType2.Blue){
-            //     creature._amend.x = -creature._amend.x;
-            //     creature._amend.z = -creature._amend.z;
-            // }
             if(isCollision){  //碰撞到了
                 // console.log('碰撞到了，修正位置：' + creature._amend);
                 let yPos = rectObstaclesNode.getComponent(TerrainYDiffCube).YPos;
-                creature.LogicToRenderPosition(logicX, LogicRenderConvert.RenderToLogic_Value(yPos), logicZ, isPrediction, isUpdateRendering, isFlash, undefined); 
+                creature.LogicToRenderPosition(logicX, LogicRenderConvert.RenderToLogic_Value(yPos), logicZ, isPrediction, isUpdateRendering, isFlash, undefined);
             }
         }
-        
-        return isCollision; 
+
+        return isCollision;
     }
 
     
