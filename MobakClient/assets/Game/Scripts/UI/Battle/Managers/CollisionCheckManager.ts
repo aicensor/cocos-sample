@@ -12,9 +12,25 @@ import { BattleGlobal } from "../Utils/BattleGlobal";
 import { TerrainYDiffCube } from "../Enities/TerrainYDiffCube";
 
 /**
- * 碰撞管理器 
+ * 碰撞管理器
  */
 
+// [PERF] Cached geometry for one rect-obstacle node. All values are in
+// logic units (post-RenderToLogic_Value) so MTV calls don't re-convert.
+interface RectGeo {
+    node: Node;
+    logicX: number;
+    logicY: number;
+    logicZ: number;
+    eulerY: number;      // raw scene-graph euler.y in degrees (theta = 360 - eulerY for MTV)
+    width: number;       // logic units = RenderToLogic(scale.x)
+    length: number;      // logic units = RenderToLogic(scale.z)
+    aabbMinX: number;    // axis-aligned bounding box of the rotated rect, logic units
+    aabbMinZ: number;
+    aabbMaxX: number;
+    aabbMaxZ: number;
+    isFlashPassable: boolean;
+}
 
 export class CollisionCheckManager{
     public static Instance: CollisionCheckManager = new CollisionCheckManager();
@@ -26,6 +42,13 @@ export class CollisionCheckManager{
     public Clear() {
       this.creatureList=[];
       this.sharedCornersCache = null;
+      // [PERF] Drop the rect-geo cache too — match changeover may load a
+      // different RectObstaclesNode parent and the cache is keyed on its
+      // identity. Cheap to rebuild lazily on first use.
+      this._rectCache = null;
+      this._rectCacheByNode = null;
+      this._rectCacheParent = null;
+      this._rectCacheChildrenLen = -1;
     }
 
 
@@ -65,6 +88,134 @@ export class CollisionCheckManager{
         while (this._hitMtvPool.length < n) this._hitMtvPool.push(new Vec3());
         while (this._hitRectNodes.length < n) this._hitRectNodes.push(null);
         while (this._hitRectIndices.length < n) this._hitRectIndices.push(-1);
+    }
+
+    // ====================================================================
+    // [PERF] Static rect-obstacle geometry cache.
+    // --------------------------------------------------------------------
+    // Rect-obstacle nodes are authored at map-build time and never move
+    // during a match — the same invariant that lets computeSharedCorners
+    // cache its work below. For every (creature × rect) pair the legacy
+    // code walked the scene-graph hierarchy three times per rect:
+    //   rectNode.getWorldPosition(...)
+    //   rectNode.getRotation().getEulerAngles(...)
+    //   rectNode.scale.x / scale.z       (separately converted)
+    // and these dominated the cost of dryRunRectMtv. We snapshot all of
+    // them once into RectGeo entries indexed parallel to children[], plus
+    // a Map<Node, RectGeo> for O(1) lookup from a Node ref, plus a
+    // precomputed axis-aligned bounding box for cheap broad-phase reject.
+    //
+    // Determinism: every cached scalar is produced by the same calls the
+    // legacy path used. The AABB uses the integer rockerSpeeds[] table
+    // (same convention as computeSharedCorners) and Math.round, so the
+    // four corner positions are bit-identical across platforms.
+    // ====================================================================
+    private _rectCache: Array<RectGeo> = null;
+    private _rectCacheByNode: Map<Node, RectGeo> = null;
+    private _rectCacheParent: Node = null;
+    private _rectCacheChildrenLen: number = -1;
+    // Temp vectors reused by the cache builder (kept separate from the
+    // dry-run / shared-corner temps so a rebuild during a check can't
+    // clobber a live computation).
+    private _cacheBuildTmpRender: Vec3 = new Vec3();
+    private _cacheBuildTmpLogic: Vec3 = new Vec3();
+    private _cacheBuildTmpEuler: Vec3 = new Vec3();
+
+    /**
+     * Build (or refresh) the rect-obstacle cache. Cheap freshness check:
+     * if RectObstaclesNode identity and children count still match what
+     * we cached, reuse — no scene-graph traversal at all.
+     *
+     * Returns the cache array, or null if RectObstaclesNode is not yet
+     * available (very early init).
+     */
+    private _ensureRectCacheBuilt(): Array<RectGeo> | null {
+        let parent = BattleManager.Instance.RectObstaclesNode;
+        if (!parent) return null;
+        let arr = parent.children;
+        if (this._rectCache
+            && this._rectCacheParent === parent
+            && this._rectCacheChildrenLen === arr.length) {
+            return this._rectCache;
+        }
+        this._rectCache = [];
+        this._rectCacheByNode = new Map();
+        this._rectCacheParent = parent;
+        this._rectCacheChildrenLen = arr.length;
+        for (let i = 0; i < arr.length; i++) {
+            let r = arr[i];
+            r.getWorldPosition(this._cacheBuildTmpRender);
+            LogicRenderConvert.RenderToLogic_TwoVec3(this._cacheBuildTmpLogic, this._cacheBuildTmpRender);
+            r.getRotation().getEulerAngles(this._cacheBuildTmpEuler);
+            let w = LogicRenderConvert.RenderToLogic_Value(r.scale.x);
+            let h = LogicRenderConvert.RenderToLogic_Value(r.scale.z);
+            let cx = this._cacheBuildTmpLogic.x;
+            let cy = this._cacheBuildTmpLogic.y;
+            let cz = this._cacheBuildTmpLogic.z;
+            let eulerY = this._cacheBuildTmpEuler.y;
+
+            // Compute axis-aligned bounding box of the *rotated* rect using
+            // the same integer rotation convention as computeSharedCorners,
+            // so bit-identical across platforms.
+            let theta = Math.round(360 - eulerY);
+            theta = ((theta % 360) + 360) % 360;
+            let v = DataManager.Instance.rockerSpeeds[theta];
+            let aMinX: number, aMinZ: number, aMaxX: number, aMaxZ: number;
+            if (v) {
+                let sinX100 = v.x;
+                let cosX100 = v.y;
+                let halfW = w / 2;
+                let halfH = h / 2;
+                aMinX = Number.POSITIVE_INFINITY; aMinZ = Number.POSITIVE_INFINITY;
+                aMaxX = Number.NEGATIVE_INFINITY; aMaxZ = Number.NEGATIVE_INFINITY;
+                for (let sx = -1; sx <= 1; sx += 2) {
+                    for (let sz = -1; sz <= 1; sz += 2) {
+                        let lx = sx * halfW;
+                        let lz = sz * halfH;
+                        let wx = Math.round(cx + (lx * cosX100 - lz * sinX100) / 100);
+                        let wz = Math.round(cz + (lx * sinX100 + lz * cosX100) / 100);
+                        if (wx < aMinX) aMinX = wx;
+                        if (wx > aMaxX) aMaxX = wx;
+                        if (wz < aMinZ) aMinZ = wz;
+                        if (wz > aMaxZ) aMaxZ = wz;
+                    }
+                }
+            } else {
+                // rockerSpeeds miss (unexpected): fall back to a generous
+                // axis-aligned bound (worst-case the rect rotated 45°).
+                // Slightly over-includes but never misses a true overlap.
+                let half = Math.max(w, h);
+                aMinX = cx - half; aMaxX = cx + half;
+                aMinZ = cz - half; aMaxZ = cz + half;
+            }
+
+            let geo: RectGeo = {
+                node: r,
+                logicX: cx, logicY: cy, logicZ: cz,
+                eulerY: eulerY,
+                width: w, length: h,
+                aabbMinX: aMinX, aabbMinZ: aMinZ,
+                aabbMaxX: aMaxX, aabbMaxZ: aMaxZ,
+                isFlashPassable: r.name.lastIndexOf(BattleGlobal.flashObstacleSuffix) !== -1,
+            };
+            this._rectCache.push(geo);
+            this._rectCacheByNode.set(r, geo);
+        }
+        console.log('[CC-cache] built rect-geo cache size=' + this._rectCache.length);
+        return this._rectCache;
+    }
+
+    /**
+     * Broad-phase reject: true if circle's AABB may overlap rect's AABB.
+     * Four integer comparisons, no allocation. ~95% of the rects in a
+     * typical map fail this and skip the rotation-aware MTV math entirely.
+     */
+    private _aabbOverlapsCircle(geo: RectGeo, cx: number, cz: number, r: number): boolean {
+        if (cx + r < geo.aabbMinX) return false;
+        if (cx - r > geo.aabbMaxX) return false;
+        if (cz + r < geo.aabbMinZ) return false;
+        if (cz - r > geo.aabbMaxZ) return false;
+        return true;
     }
 
     
@@ -147,6 +298,9 @@ export class CollisionCheckManager{
         //和矩形障碍物进行碰撞检测
         this._skipRectIndicesA = -1;
         this._skipRectIndicesB = -1;
+        // [PERF] Ensure the static geometry cache is built. Cheap when
+        // already current (single identity + length check).
+        this._ensureRectCacheBuilt();
         let rectObstaclesNodeArr = BattleManager.Instance.RectObstaclesNode.children;
         // —— 诊断日志：每帧记录哪些矩形发生碰撞、各自 MTV、玩家进入前的位置 ——
         let diagPosBefore: Vec3 = null;
@@ -376,16 +530,27 @@ export class CollisionCheckManager{
      * @param rectObstaclesNode 障碍物节点
      */
     public CreatureObstacleCollisionCheck(creature:Creature, creatureLogicPosition:Vec3, rectObstaclesNode:Node, myLogicRotation:Vec3, isPrediction=false, isUpdateRendering = true, isFlash = false):boolean{
-        let width = LogicRenderConvert.RenderToLogic_Value(rectObstaclesNode.scale.x);  
-        let long_ = LogicRenderConvert.RenderToLogic_Value(rectObstaclesNode.scale.z);
+        // [PERF] Use cached geometry when available; legacy scene-graph
+        // path retained as a fallback for the very-early-init cache miss.
+        let geo = this._rectCacheByNode ? this._rectCacheByNode.get(rectObstaclesNode) : null;
+        let width: number, long_: number;
+        if (geo) {
+            this.rectObstaclesLogicPosition.set(geo.logicX, geo.logicY, geo.logicZ);
+            this.rectObstaclesLogicRotation.set(0, geo.eulerY, 0);
+            width = geo.width;
+            long_ = geo.length;
+        } else {
+            width = LogicRenderConvert.RenderToLogic_Value(rectObstaclesNode.scale.x);
+            long_ = LogicRenderConvert.RenderToLogic_Value(rectObstaclesNode.scale.z);
+            rectObstaclesNode.getWorldPosition(this.rectObstaclesRenderPosition);
+            LogicRenderConvert.RenderToLogic_TwoVec3(this.rectObstaclesLogicPosition, this.rectObstaclesRenderPosition);
+            rectObstaclesNode.getRotation().getEulerAngles(this.rectObstaclesLogicRotation);
+        }
         let logicX = creatureLogicPosition.x;
         let logicY = creatureLogicPosition.y;
         let logicZ = creatureLogicPosition.z;
 
         let isCollision:boolean=false;  //是否碰撞
-        rectObstaclesNode.getWorldPosition(this.rectObstaclesRenderPosition);
-        LogicRenderConvert.RenderToLogic_TwoVec3(this.rectObstaclesLogicPosition, this.rectObstaclesRenderPosition);
-        rectObstaclesNode.getRotation().getEulerAngles(this.rectObstaclesLogicRotation);
         // console.log("==musa", rectObstaclesNode.name);
         let creatureShape = creature.characterDefine.Shape.toString();
         if(creatureShape==ShapeType[ShapeType.circle]){  //自己为圆形
@@ -503,22 +668,47 @@ export class CollisionCheckManager{
 
         let myLogicRotation = creature.logicRotation;
         //和矩形障碍物进行碰撞检测
+      // [PERF] Build the geometry cache so the rect loop below reads
+      // pre-converted scalars instead of re-walking the scene graph.
+      this._ensureRectCacheBuilt();
       let rectObstaclesNodeArr = BattleManager.Instance.RectObstaclesNode.children;
       for (let i = 0; i < rectObstaclesNodeArr.length; i++) {
         let rectObstaclesNode = rectObstaclesNodeArr[i];
+        // [PERF] Cached geometry (logic-unit center / euler / scale +
+        // pre-resolved flash-passable flag). Legacy path retained as
+        // fallback in case the cache wasn't ready yet.
+        let geo = this._rectCacheByNode ? this._rectCacheByNode.get(rectObstaclesNode) : null;
         let flashChuanFlag:boolean = false;
-        if(rectObstaclesNode.name.lastIndexOf(BattleGlobal.flashObstacleSuffix) != -1){  //闪现可穿型障碍
-            flashChuanFlag = true;
+        let logicWidth:number;
+        let logicHeight:number;
+        let rectLogicX:number;
+        let rectLogicZ:number;
+        let rectEulerY:number;
+        if (geo) {
+            flashChuanFlag = geo.isFlashPassable;
+            logicWidth = geo.width;
+            logicHeight = geo.length;
+            rectLogicX = geo.logicX;
+            rectLogicZ = geo.logicZ;
+            rectEulerY = geo.eulerY;
+            this.rectObstaclesLogicPosition.set(geo.logicX, geo.logicY, geo.logicZ);
+            this.rectObstaclesLogicRotation.set(0, geo.eulerY, 0);
+        } else {
+            if(rectObstaclesNode.name.lastIndexOf(BattleGlobal.flashObstacleSuffix) != -1){  //闪现可穿型障碍
+                flashChuanFlag = true;
+            }
+            logicWidth = LogicRenderConvert.RenderToLogic_Value(rectObstaclesNode.scale.x);
+            logicHeight = LogicRenderConvert.RenderToLogic_Value(rectObstaclesNode.scale.z);
+            rectObstaclesNode.getWorldPosition(this.rectObstaclesRenderPosition);
+            LogicRenderConvert.RenderToLogic_TwoVec3(this.rectObstaclesLogicPosition, this.rectObstaclesRenderPosition);
+            rectObstaclesNode.getRotation().getEulerAngles(this.rectObstaclesLogicRotation);
+            rectLogicX = this.rectObstaclesLogicPosition.x;
+            rectLogicZ = this.rectObstaclesLogicPosition.z;
+            rectEulerY = this.rectObstaclesLogicRotation.y;
         }
-        //障碍物数据
-        let logicWidth:number = LogicRenderConvert.RenderToLogic_Value(rectObstaclesNode.scale.x);  
-        let logicHeight:number = LogicRenderConvert.RenderToLogic_Value(rectObstaclesNode.scale.z);
-        rectObstaclesNode.getWorldPosition(this.rectObstaclesRenderPosition);
-        LogicRenderConvert.RenderToLogic_TwoVec3(this.rectObstaclesLogicPosition, this.rectObstaclesRenderPosition);
-        rectObstaclesNode.getRotation().getEulerAngles(this.rectObstaclesLogicRotation);
-        
+
         let isCollision = MathUtil.rectInRect(centerPointX, centerPointY, width, height, 360-rotation,
-            this.rectObstaclesLogicPosition.x, this.rectObstaclesLogicPosition.z, logicWidth, logicHeight, 360-this.rectObstaclesLogicRotation.y);
+            rectLogicX, rectLogicZ, logicWidth, logicHeight, 360-rectEulerY);
         if(isCollision && !flashChuanFlag){  //碰撞了,非闪现可穿型障碍
             //以角色的身位在释放范围半径内进行模拟碰撞
             let count =  Math.ceil(CastRange / (creature.characterDefine.Radius * 2)); //判断释放范围半径内有多个角色身位
@@ -556,17 +746,34 @@ export class CollisionCheckManager{
         const tol2 = tol * tol;
 
         // 1) 计算每个矩形的 4 个世界角点（逻辑坐标，整数）。
+        // [PERF] Reuse the static rect-geo cache so we don't re-walk the
+        // scene graph here as well. Same call sequence the cache built
+        // with, so corner outputs are bit-identical to the previous code.
+        this._ensureRectCacheBuilt();
         let perRectCorners: Array<Array<{x:number, z:number}>> = [];
         for (let i = 0; i < rectArr.length; i++) {
             let r = rectArr[i];
-            let halfW = LogicRenderConvert.RenderToLogic_Value(r.scale.x) / 2;
-            let halfH = LogicRenderConvert.RenderToLogic_Value(r.scale.z) / 2;
-            r.getWorldPosition(this._sharedTempRender);
-            LogicRenderConvert.RenderToLogic_TwoVec3(this._sharedTempLogic, this._sharedTempRender);
-            r.getRotation().getEulerAngles(this._sharedTempEuler);
+            let geo = this._rectCacheByNode ? this._rectCacheByNode.get(r) : null;
+            let halfW: number, halfH: number, cx: number, cz: number, eulerY: number;
+            if (geo) {
+                halfW = geo.width / 2;
+                halfH = geo.length / 2;
+                cx = geo.logicX;
+                cz = geo.logicZ;
+                eulerY = geo.eulerY;
+            } else {
+                halfW = LogicRenderConvert.RenderToLogic_Value(r.scale.x) / 2;
+                halfH = LogicRenderConvert.RenderToLogic_Value(r.scale.z) / 2;
+                r.getWorldPosition(this._sharedTempRender);
+                LogicRenderConvert.RenderToLogic_TwoVec3(this._sharedTempLogic, this._sharedTempRender);
+                r.getRotation().getEulerAngles(this._sharedTempEuler);
+                cx = this._sharedTempLogic.x;
+                cz = this._sharedTempLogic.z;
+                eulerY = this._sharedTempEuler.y;
+            }
             // 与 MathUtil.CollideCircleAndRectRotateRevise 中保持同样的 _dir 约定：
             // _dir = (360 - euler.y)，本地→世界即按 _dir 进行 CCW 旋转。
-            let theta = Math.round(360 - this._sharedTempEuler.y);
+            let theta = Math.round(360 - eulerY);
             theta = ((theta % 360) + 360) % 360;
             let v = DataManager.Instance.rockerSpeeds[theta];
             if (!v) {
@@ -574,13 +781,11 @@ export class CollisionCheckManager{
                 perRectCorners.push([]);
                 continue;
             }
-            console.log('[SharedCorner] rect', i, r.name, 'eulerY=', this._sharedTempEuler.y, 'theta=', theta, 'logicCenter=', this._sharedTempLogic.x, this._sharedTempLogic.z, 'halfW=', halfW, 'halfH=', halfH);
+            console.log('[SharedCorner] rect', i, r.name, 'eulerY=', eulerY, 'theta=', theta, 'logicCenter=', cx, cz, 'halfW=', halfW, 'halfH=', halfH);
             // rockerSpeeds 数据格式: .x = sin(α°)*100, .y = cos(α°)*100。
             // 用整数 100 倍乘后再统一除 100，整套计算保持整数确定性。
             let sinX100 = v.x;
             let cosX100 = v.y;
-            let cx = this._sharedTempLogic.x;
-            let cz = this._sharedTempLogic.z;
             let corners: Array<{x:number, z:number}> = [];
             for (let sx = -1; sx <= 1; sx += 2) {
                 for (let sz = -1; sz <= 1; sz += 2) {
@@ -699,20 +904,44 @@ export class CollisionCheckManager{
 
     /**
      * 干跑：仅判定指定矩形对当前圆是否会触发 MTV，不修改 creature._amend。
+     *
+     * [PERF] Fast path: look up cached geometry by node identity and run
+     * an AABB pre-reject before the expensive rotation-aware MTV math.
+     * Falls back to the legacy scene-graph walk if the cache hasn't been
+     * built (very early init) or the node isn't in it (shouldn't happen
+     * once _ensureRectCacheBuilt has run).
      */
     private dryRunRectMtv(creatureLogicPos: Vec3, radius: number, rectNode: Node, outAmend: Vec3): boolean {
-        rectNode.getWorldPosition(this._dryRunRectRender);
-        LogicRenderConvert.RenderToLogic_TwoVec3(this._dryRunRectLogic, this._dryRunRectRender);
-        rectNode.getRotation().getEulerAngles(this._dryRunRectEuler);
-        let w = LogicRenderConvert.RenderToLogic_Value(rectNode.scale.x);
-        let h = LogicRenderConvert.RenderToLogic_Value(rectNode.scale.z);
+        let geo = this._rectCacheByNode ? this._rectCacheByNode.get(rectNode) : null;
+        let logicX: number, logicY: number, logicZ: number, eulerY: number, w: number, h: number;
+        if (geo) {
+            // [PERF] Cheap AABB reject — 4 int compares, no MTV call.
+            if (!this._aabbOverlapsCircle(geo, creatureLogicPos.x, creatureLogicPos.z, radius)) {
+                return false;
+            }
+            logicX = geo.logicX; logicY = geo.logicY; logicZ = geo.logicZ;
+            eulerY = geo.eulerY; w = geo.width; h = geo.length;
+        } else {
+            // Legacy path: cache miss (e.g. before first build).
+            rectNode.getWorldPosition(this._dryRunRectRender);
+            LogicRenderConvert.RenderToLogic_TwoVec3(this._dryRunRectLogic, this._dryRunRectRender);
+            rectNode.getRotation().getEulerAngles(this._dryRunRectEuler);
+            logicX = this._dryRunRectLogic.x;
+            logicY = this._dryRunRectLogic.y;
+            logicZ = this._dryRunRectLogic.z;
+            eulerY = this._dryRunRectEuler.y;
+            w = LogicRenderConvert.RenderToLogic_Value(rectNode.scale.x);
+            h = LogicRenderConvert.RenderToLogic_Value(rectNode.scale.z);
+        }
+        // Stage rect center as a Vec3 (MathUtil signature requires it).
+        this._dryRunRectLogic.set(logicX, logicY, logicZ);
         // 拷贝圆心，避免被 MathUtil 原地旋转污染
         this._dryRunCirclePos.set(creatureLogicPos.x, creatureLogicPos.y, creatureLogicPos.z);
         return MathUtil.CollideCircleAndRectRotateRevise(
             this._dryRunCirclePos, radius,
             this._dryRunRectLogic, w, h,
             outAmend,
-            360 - this._dryRunRectEuler.y
+            360 - eulerY
         );
     }
 

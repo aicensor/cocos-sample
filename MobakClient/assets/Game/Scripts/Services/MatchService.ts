@@ -14,6 +14,7 @@ import { UIMatchWait } from "../UI/Match/UIMatchWait";
 import { LocalStorageUtil } from "../Utils/LocalStorageUtil";
 import { RandomUtil } from "../UI/Battle/Utils/RandomUtil";
 import { BattleGlobal } from "../UI/Battle/Utils/BattleGlobal";
+import { DesyncDetector } from "../UI/Battle/Utils/DesyncDetector";
 import { BattleMode } from "../UI/Battle/enums/BattleMode";
 import { Util } from "../Utils/Util";
 import { NetConfig } from "../Network/NetConfig";
@@ -185,9 +186,20 @@ export class MatchService {
                 LocalStorageUtil.RemoveItem(LocalStorageUtil.stateRecordKey + User.Instance.user.id);
             }
 
-            BattleGlobal.battleMode = BattleMode.Battle;  //设置为对局模式    
+            BattleGlobal.battleMode = BattleMode.Battle;  //设置为对局模式
                 User.Instance.room = response.room;
+                // [DESYNC-TEST] A successful MatchResponse means a brand-new
+                // match has started for this client. Wipe the cross-tab
+                // desync detector state (banner + localStorage log + warned
+                // frames) so we never look at stale peerSeed entries from a
+                // previous match. Must run BEFORE the new seed is assigned
+                // so the next [SEED] / report() calls land in a clean log.
+                DesyncDetector.clear();
                 RandomUtil.seed = response.room.randomSeed;   //设置战斗随机数种子
+                RandomUtil.cumulativeCalls = 0;                // diagnostic counter resets with seed
+                RandomUtil.rngTrace = [];                      // [DESYNC-TEST] reset RNG trace per match
+                // [SEED-INIT] desync diagnostic — exact seed each tab received from the server
+                console.log(`[SEED-INIT] source=MatchResponse roomId=${response.room.id} userId=${User.Instance.user?.id} randomSeed=${response.room.randomSeed}`);
                 BattleGlobal.playingMethod = Constant.PlayingMethod.ThreeVsThree;   //设置玩法
                 
                 if(!Constant.preLoadEnd){

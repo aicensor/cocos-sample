@@ -199,8 +199,9 @@ export class CreatureRecord implements IStateRecord{
         this.isShowHpNode_ = data.isShowHpNode_; 
         this.isUpdateRenderingPos = data.isUpdateRenderingPos; 
         this.isDisplacementing = data.IsDisplacementing; 
-        this.isTuiKaiing = data.isTuiKaiing; 
-        this.isRepeling = data.isRepeling; 
+        this.isTuiKaiing = data.isTuiKaiing;
+        this.isRepeling = data.isRepeling;
+        this.isFollowingCaster = data.IsFollowingCaster;  // [DESYNC-FIX] was silently always false after rollback, causing position drift and RNG divergence
 
         this.battleAttribute = new BattleAttributeRecord();
         this.battleAttribute.record(data.battleAttribute);

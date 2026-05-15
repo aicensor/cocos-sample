@@ -73,6 +73,9 @@ export class StateHandleManager{
        
        //回滚随机数种子
        RandomUtil.seed = stateData.randomSeed;
+       RandomUtil.cumulativeCalls = 0;  // diagnostic counter resets with seed on state recovery
+       RandomUtil.rngTrace = [];        // [DESYNC-TEST] reset RNG trace on state recovery
+       console.log(`[SEED-INIT] source=StateRollback roomId=${User.Instance?.room?.id} userId=${User.Instance.user?.id} randomSeed=${stateData.randomSeed} frame=${stateData.frameId}`);
 
        //回滚全局的一些数据
        BattleGlobal.blueGameIsVictory = stateData.blueGameIsVictory;

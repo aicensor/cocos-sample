@@ -1000,18 +1000,18 @@ export class BattleData {
             } else if (frameHandle.opt == OptType.handGameOver) {  //手动结束
                 let userId = frameHandle.optValue1; //结束用户id
                 let team =  frameHandle.optValue2; //胜利队伍
-                // if (character.reqToOutRoom) {
-                //     character.reqToOutRoom = false;
-                // } else {
-                //     character.reqToOutRoom = true;
-                // }
                 character.reqToOutRoom = character.reqToOutRoom ? false : true;
-                if (this.isAllTeamMemberGiveUp(character.teamType2) || BattleGlobal.isStandaloneFlag) {
-                    console.log('========all team memer give up, teamType : {}', character.teamType2);
-                    BattleGlobal.GameOver(team == TeamType2.Blue);
-                }
-                // console.log('===AAAA AAAA, AAAA userId='+userId+'，team='+team)
-                // BattleGlobal.GameOver(team == TeamType2.Blue); 
+                // [DESYNC-TEST] In 3v3 with bots, isAllTeamMemberGiveUp can
+                // never return true: the real player's bot teammates never
+                // press Back, so their reqToOutRoom stays false forever and
+                // peer clients (Tab B) get stuck running the match while the
+                // back-presser's tab (Tab A) ends via its local shortcut in
+                // UIBattle.OnClickBack(). The lockstep replay of this opt is
+                // deterministic across all clients at the same frame, so
+                // calling GameOver unconditionally here mirrors Tab A's
+                // shortcut and ends the match on every client in lockstep.
+                console.log('========handGameOver opt replayed, userId={}, winningTeam={}', userId, team);
+                BattleGlobal.GameOver(team == TeamType2.Blue);
             }else if (frameHandle.opt == OptType.CancelSkill) {  //取消释放技能
                 let skillId = frameHandle.optValue1 || 0;
                 let skill = character.SkillMgr.GetSkillById(skillId);

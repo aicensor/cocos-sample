@@ -764,6 +764,11 @@ export class UIBattle extends Component {
             BattleData.frameHandle.opt=OptType.handGameOver;
             BattleData.frameHandle.optValue1 = User.Instance.user.id as number;
             BattleData.frameHandle.optValue2 = blueGameIsVictory ? TeamType2.Blue : TeamType2.Red;
+            // End the match locally as well. The frame-handle opt above sends a
+            // deferred handGameOver to the server, but for the desync-testing
+            // setup the server side may not round-trip it. Calling GameOver
+            // here makes the back button reliably end the game on this client.
+            BattleGlobal.GameOver(blueGameIsVictory);
           }else if(BattleGlobal.playingMethod == Constant.PlayingMethod.OnlineBattle){     //大乱斗
             console.log('clear the local frame cache4---------------------')
 

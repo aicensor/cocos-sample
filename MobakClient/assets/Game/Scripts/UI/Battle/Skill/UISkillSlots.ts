@@ -30,7 +30,7 @@ export class UISkillSlots extends Component {
 	
 	// Update is called once per frame
 	public async UpdateSkills () {
-        debugger
+        //debugger
         if(!BattleManager.Instance.currentCharacter)return; // Added by kky1106
 
         var Skills = BattleManager.Instance.currentCharacter.SkillMgr.Skills;

@@ -9,6 +9,7 @@ import { User } from "../Models/User";
 import { director, sys, System } from "cc";
 import { TipsManager } from "../UI/TipsManager";
 import { RandomUtil } from "../UI/Battle/Utils/RandomUtil";
+import { DesyncDetector } from "../UI/Battle/Utils/DesyncDetector";
 import { LocalStorageUtil } from "../Utils/LocalStorageUtil";
 import { BattleMode } from "../UI/Battle/enums/BattleMode";
 import { BattleGlobal } from "../UI/Battle/Utils/BattleGlobal";
@@ -378,7 +379,14 @@ export class RoomService {
             BattleGlobal.targetLiveUserId = User.Instance.room.my[0].user.id;
             console.log("===OnAddLiveResponse 1===" + BattleGlobal.targetLiveUserId);
 
+            // [DESYNC-TEST] Entering a live (spectator) room is also a
+            // "new match" from this client's perspective. Clear any stale
+            // desync detector state from a previous match before reseeding.
+            DesyncDetector.clear();
             RandomUtil.seed = response.room.randomSeed;   //设置战斗随机数种子
+            RandomUtil.cumulativeCalls = 0;                // diagnostic counter resets with seed
+            RandomUtil.rngTrace = [];                      // [DESYNC-TEST] reset RNG trace per match
+            console.log(`[SEED-INIT] source=AddLiveResponse roomId=${response.room.id} userId=${User.Instance.user?.id} randomSeed=${response.room.randomSeed}`);
             BattleGlobal.playingMethod = Constant.PlayingMethod.ThreeVsThree;   //设置玩法
             // Util.ToBattleScene(); //跳转到战斗服
 

@@ -39,6 +39,7 @@ import { EventType } from "../../Common/Event/EventType";
 import { EffectController } from "../Effects/EffectController";
 import { HashMap } from "../../../Utils/HashMap";
 import { SkillStackRechargeCondition } from "../enums/SkillStackRechargeCondition";
+import { DeseTypeConve } from "../Utils/DeseTypeConve";
 /**
  * 技能
  */
@@ -1737,6 +1738,13 @@ export class Skill implements IStateRollback {
       this.Context.skill = skill;
       this.Context.Caster = this.Owner;
       this.Context.rollback(data.Context);
+    } else {
+      // [DESYNC-FIX] No Context in the record => no Context after rollback.
+      // Without this, a skill that finished/cancelled its cast between
+      // record and rollback would keep a stale Context (with old Caster /
+      // Target) attached, and any code branching on `this.Context != null`
+      // would diverge from the recorded state.
+      this.Context = null;
     }
     this.skillId = data.skillId;
     this.Status = data.Status;
@@ -1749,6 +1757,10 @@ export class Skill implements IStateRollback {
     this.actionTime = data.actionTime;
 
     let skill = this.Owner.SkillMgr.GetSkillById(data.skillId);
+    // [DESYNC-FIX] Clear existing live bullets before restoring from the record.
+    // The previous code pushed restored bullets onto the existing array, leaving
+    // stale live bullets in place and duplicating the active set.
+    this.Bullets.length = 0;
     for (let bulletRecord of data.Bullets) {
       let bullet = new Bullet(skill, undefined, bulletRecord.anglesOffest, bulletRecord.delayTime);
       bullet.rollback(bulletRecord);
@@ -1768,9 +1780,34 @@ export class Skill implements IStateRollback {
           this.lastSearchCreatureArr.push(targetCreature);
         }
       }
+    } else {
+      // [DESYNC-FIX] No targets in record => no targets after rollback.
+      // Without this, a skill that searched-and-lost its targets between
+      // record and rollback would keep phantom Creature refs in
+      // lastSearchCreatureArr; some skill scripts read this array to
+      // decide whom to hit next, which is enough to fire an extra
+      // RandomUtil.limitBattle() call on the reloaded client.
+      this.lastSearchCreatureArr = null;
     }
 
     this.peopleNum = data.peopleNum;
+
+    // [DESYNC-FIX] Restore the fields that DoHit / DoHitHandle branch on.
+    // If these drift, a mid-flight skill replays through a different code path
+    // (the DoHit vs DoHitHandle off-by-one-frame divergence in rngTrace).
+    this.CastTargetStr = data.CastTargetStr;
+    (this as any).useSingleDamage = data.useSingleDamage;
+    (this as any).multipleBulletSkillHitMap = DeseTypeConve.conveHashMap(data.multipleBulletSkillHitMap);
+    this.continuousHitTimes = data.continuousHitTimes;
+    this.lastHitCharacterEntityId = data.lastHitCharacterEntityId;
+    this.skillLv = data.skillLv;
+    this.ChildAttackSkillStatus = data.ChildAttackSkillStatus;
+    this.AttackSkillLifeTime = data.AttackSkillLifeTime;
+    this.stackCount = data.stackCount;
+    (this as any).stackRemainCd = data.stackRemainCd;
+    (this as any).stackExpireCd = data.stackExpireCd;
+    this.stackAddedSkillID = data.stackAddedSkillID;
+    (this as any).isMainSkill = data.isMainSkill;
   }
 
 }

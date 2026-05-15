@@ -754,43 +754,84 @@ export class Bullet implements IStateRollback{
     * 回滚状态
     */
     rollback(data:BulletRecord):void{
-        this.duration = data.duration; 
-        this.flyTime = data.flyTime; 
-        this.positionX = data.positionX; 
-        this.positionZ = data.positionZ; 
-        this.startPositionX = data.startPositionX; 
-        this.startPositionZ = data.startPositionZ; 
-        this.hitMap = DeseTypeConve.conveHashMap(data.hitMap); 
+        this.duration = data.duration;
+        this.flyTime = data.flyTime;
+        this.positionX = data.positionX;
+        this.positionY = data.positionY;
+        this.positionZ = data.positionZ;
+        this.startPositionX = data.startPositionX;
+        this.startPositionY = data.startPositionY;
+        this.startPositionZ = data.startPositionZ;
+        this.hitMap = DeseTypeConve.conveHashMap(data.hitMap);
         if(data.hitCreatureIdArr){
             this.hitArr = [];
             for(let entityId of data.hitCreatureIdArr){
                 let targetCreature = CreatureManager.Instance.GetCreature(entityId);
                 if(targetCreature){
-                    this.hitArr.push(targetCreature); 
+                    this.hitArr.push(targetCreature);
                 }
             }
+        } else {
+            // [DESYNC-FIX] No hits in record => no hits after rollback.
+            // Without this, a bullet that had not yet hit anything when
+            // recorded would retain its accumulated post-record hits, and
+            // DoHitHandle's `hitMap.has(target.entityId)` guard would skip
+            // damage the recorded path expected to deal — exactly the
+            // DoHit-vs-DoHitHandle off-by-one frame seen in rngTrace.
+            this.hitArr = null;
         }
-        this.Stoped = data.Stoped; 
+        this.Stoped = data.Stoped;
         if(data.targetIdArr){
             this.targetArr = [];
             for(let entityId of data.targetIdArr){
                 let targetCreature = CreatureManager.Instance.GetCreature(entityId);
                 if(targetCreature){
-                    this.targetArr.push(targetCreature); 
+                    this.targetArr.push(targetCreature);
                 }
             }
+        } else {
+            // [DESYNC-FIX] No recorded targets => clear the live target
+            // list so a rolled-back bullet doesn't re-acquire phantom
+            // targets the recorded bullet had already lost.
+            this.targetArr = null;
         }
-        this.dirDegree = data.dirDegree; 
-        this.anglesOffest = data.anglesOffest; 
-        this.stopTime = data.stopTime; 
-        this.isExecuteEnd = data.isExecuteEnd; 
-        this.delayTime = data.delayTime; 
-        this.isCreate = data.isCreate; 
+        this.dirDegree = data.dirDegree;
+        this.anglesOffest = data.anglesOffest;
+        this.stopTime = data.stopTime;
+        this.isExecuteEnd = data.isExecuteEnd;
+        this.delayTime = data.delayTime;
+        this.isCreate = data.isCreate;
         if(data.targetId_){
             let targetCreature = CreatureManager.Instance.GetCreature(data.targetId_);
             this.target_ = targetCreature;
+        } else {
+            // [DESYNC-FIX] Null in record => null after rollback. A stale
+            // this.target_ was driving sky-bullet descent toward an old
+            // target and re-triggering DoHitHandle one frame late on the
+            // reloaded client.
+            this.target_ = null;
         }
-        this.isRealDetection = data.isRealDetection; 
+        this.isRealDetection = data.isRealDetection;
+
+        // [DESYNC-FIX] Restore flight-phase / geometry state. Without these,
+        // a mid-arc bullet replays its launch phase on the reloaded client
+        // and arrives one frame late, causing the DoHit-vs-DoHitHandle
+        // call-site divergence visible in rngTrace.
+        (this as any).mTotalTargetsLen = data.mTotalTargetsLen;
+        (this as any).distance = data.distance;
+        (this as any).lastDis = data.lastDis;
+        if(data.constantTargetPos){
+            (this as any).constantTargetPos = DeseTypeConve.conveVec3((this as any).constantTargetPos, data.constantTargetPos);
+        }
+        if(data.createPosOffset){
+            this.createPosOffset = DeseTypeConve.conveVec3(this.createPosOffset, data.createPosOffset);
+        }
+        this.dirDegreeBeforeControl = data.dirDegreeBeforeControl;
+        this.changedAngleToSky = data.changedAngleToSky;
+        this.isControlTypeBullet = data.isControlTypeBullet;
+        this.hasStartedDescent = data.hasStartedDescent;
+        (this as any).isMatchTargetXZPos = data.isMatchTargetXZPos;
+        (this as any).isPendingStateInSky = data.isPendingStateInSky;
     }
  
 }

@@ -103,7 +103,7 @@ export class FXManager extends Component{
     }
 
     public PlayEffect3(name:string, parentNode:Node):Node{
-        debugger
+        //debugger
         let effectNode = PoolManager.instance.getNode2(name);
         if(effectNode){
             parentNode.addChild(effectNode);

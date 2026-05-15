@@ -21,6 +21,8 @@ import { BattleContext } from '../Models/BattleContext';
 import { CollisionCheckManager} from './CollisionCheckManager';
 // import { CollisionCheckManager } from './CollisionCheckManager';
 import { BattleGlobal } from '../Utils/BattleGlobal';
+import { RandomUtil } from '../Utils/RandomUtil';
+import { DesyncDetector } from '../Utils/DesyncDetector';
 import { SkillTipsType } from '../enums/SkillTipsType';
 import { SkillTipsSize } from '../Vo/SkillTipsSize';
 import { TargetType } from '../enums/TargetType';
@@ -653,6 +655,17 @@ export class BattleManager extends Component {
       BattleData.predictionExecuteFrameId = frameId;
     }
     // console.log('Prediction test - frameId : ' + frameId + ' isPrediction ' + (isPrediction ? 'True' : 'False'))
+
+    // [DESYNC-TEST] Tag every RNG call made during this frame's processing
+    // with the current frame id. Purely diagnostic — does not affect any
+    // RNG output, so game behavior is unchanged. Used to align the two
+    // tabs' RNG traces frame-by-frame when diagnosing re-login desyncs.
+    // Gated by the DesyncDetector master switch (default off) so the field
+    // assignment is skipped in production.
+    if (DesyncDetector.enabled) {
+      RandomUtil.setCurrentFrameDiag(frameId);
+    }
+
     //执行帧操作
     BattleData.DoHandlerFrame(userFrameHandleMap, undefined, isPrediction);
 
@@ -672,6 +685,24 @@ export class BattleManager extends Component {
     }
     //同步刷怪管理器
     SpawnMonManager.Instance.LogicUpdate(frameId);
+
+    // Determinism probe: broadcast (frame, seed, alive) to peer tabs in the
+    // same browser via BroadcastChannel. The DesyncDetector logs [DESYNC]
+    // on the first frame where any peer's seed disagrees with this client's.
+    //
+    // Master-switch gate: skip the alive-count loop AND the report() call
+    // entirely when detection is off, so production pays nothing per frame
+    // for this probe. (report() also self-gates internally; the outer check
+    // avoids the O(creatures) walk in the first place.)
+    if (DesyncDetector.enabled) {
+      let aliveCount = 0;
+      let creatureListProbe = CreatureManager.Instance.creatureMap.values();
+      for (let i = 0; i < creatureListProbe.length; i++) {
+        let c = creatureListProbe[i] as Creature;
+        if (c && !c.IsDeath) aliveCount++;
+      }
+      DesyncDetector.report(frameId, RandomUtil.seed, aliveCount, RandomUtil.cumulativeCalls, User.Instance?.room?.id ?? -1);
+    }
 
     if(BattleGlobal.playingMethod == Constant.PlayingMethod.ThreeVsThree){   //3v3
       //缓存帧数据
