@@ -49,6 +49,11 @@ export class CollisionCheckManager{
       this._rectCacheByNode = null;
       this._rectCacheParent = null;
       this._rectCacheChildrenLen = -1;
+      // [PERF Pkg-D] Drop the terrain cache too.
+      this._terrainCache = null;
+      this._terrainCacheByNode = null;
+      this._terrainCacheParent = null;
+      this._terrainCacheChildrenLen = -1;
     }
 
 
@@ -114,6 +119,16 @@ export class CollisionCheckManager{
     private _rectCacheByNode: Map<Node, RectGeo> = null;
     private _rectCacheParent: Node = null;
     private _rectCacheChildrenLen: number = -1;
+    // [PERF Pkg-D] Parallel cache for TerrainYDiffNode children. Same shape
+    // and freshness contract as the rect cache; `isFlashPassable` is always
+    // false for terrain (the field is just unused). Without this cache, the
+    // 1.7 % "CreatureTerrainYDiffObstacleCollisionCheck" + ~1 % "toEuler /
+    // getEulerAngles" hotspots in the trace were re-walking the scene
+    // graph for every (creature × terrain-cube) pair every frame.
+    private _terrainCache: Array<RectGeo> = null;
+    private _terrainCacheByNode: Map<Node, RectGeo> = null;
+    private _terrainCacheParent: Node = null;
+    private _terrainCacheChildrenLen: number = -1;
     // Temp vectors reused by the cache builder (kept separate from the
     // dry-run / shared-corner temps so a rebuild during a check can't
     // clobber a live computation).
@@ -206,6 +221,82 @@ export class CollisionCheckManager{
     }
 
     /**
+     * [PERF Pkg-D] Twin of _ensureRectCacheBuilt but for the TerrainYDiffNode
+     * tree. Identical logic, separate cache (the two node trees have
+     * disjoint identities and may have very different sizes).
+     */
+    private _ensureTerrainCacheBuilt(): Array<RectGeo> | null {
+        let parent = BattleManager.Instance.TerrainYDiffNode;
+        if (!parent) return null;
+        let arr = parent.children;
+        if (this._terrainCache
+            && this._terrainCacheParent === parent
+            && this._terrainCacheChildrenLen === arr.length) {
+            return this._terrainCache;
+        }
+        this._terrainCache = [];
+        this._terrainCacheByNode = new Map();
+        this._terrainCacheParent = parent;
+        this._terrainCacheChildrenLen = arr.length;
+        for (let i = 0; i < arr.length; i++) {
+            let r = arr[i];
+            r.getWorldPosition(this._cacheBuildTmpRender);
+            LogicRenderConvert.RenderToLogic_TwoVec3(this._cacheBuildTmpLogic, this._cacheBuildTmpRender);
+            r.getRotation().getEulerAngles(this._cacheBuildTmpEuler);
+            let w = LogicRenderConvert.RenderToLogic_Value(r.scale.x);
+            let h = LogicRenderConvert.RenderToLogic_Value(r.scale.z);
+            let cx = this._cacheBuildTmpLogic.x;
+            let cy = this._cacheBuildTmpLogic.y;
+            let cz = this._cacheBuildTmpLogic.z;
+            let eulerY = this._cacheBuildTmpEuler.y;
+
+            // Rotated-rect AABB via integer rockerSpeeds[] (deterministic).
+            let theta = Math.round(360 - eulerY);
+            theta = ((theta % 360) + 360) % 360;
+            let v = DataManager.Instance.rockerSpeeds[theta];
+            let aMinX: number, aMinZ: number, aMaxX: number, aMaxZ: number;
+            if (v) {
+                let sinX100 = v.x;
+                let cosX100 = v.y;
+                let halfW = w / 2;
+                let halfH = h / 2;
+                aMinX = Number.POSITIVE_INFINITY; aMinZ = Number.POSITIVE_INFINITY;
+                aMaxX = Number.NEGATIVE_INFINITY; aMaxZ = Number.NEGATIVE_INFINITY;
+                for (let sx = -1; sx <= 1; sx += 2) {
+                    for (let sz = -1; sz <= 1; sz += 2) {
+                        let lx = sx * halfW;
+                        let lz = sz * halfH;
+                        let wx = Math.round(cx + (lx * cosX100 - lz * sinX100) / 100);
+                        let wz = Math.round(cz + (lx * sinX100 + lz * cosX100) / 100);
+                        if (wx < aMinX) aMinX = wx;
+                        if (wx > aMaxX) aMaxX = wx;
+                        if (wz < aMinZ) aMinZ = wz;
+                        if (wz > aMaxZ) aMaxZ = wz;
+                    }
+                }
+            } else {
+                let half = Math.max(w, h);
+                aMinX = cx - half; aMaxX = cx + half;
+                aMinZ = cz - half; aMaxZ = cz + half;
+            }
+
+            let geo: RectGeo = {
+                node: r,
+                logicX: cx, logicY: cy, logicZ: cz,
+                eulerY: eulerY,
+                width: w, length: h,
+                aabbMinX: aMinX, aabbMinZ: aMinZ,
+                aabbMaxX: aMaxX, aabbMaxZ: aMaxZ,
+                isFlashPassable: false,
+            };
+            this._terrainCache.push(geo);
+            this._terrainCacheByNode.set(r, geo);
+        }
+        console.log('[CC-cache] built terrain-geo cache size=' + this._terrainCache.length);
+        return this._terrainCache;
+    }
+
+    /**
      * Broad-phase reject: true if circle's AABB may overlap rect's AABB.
      * Four integer comparisons, no allocation. ~95% of the rects in a
      * typical map fail this and skip the rotation-aware MTV math entirely.
@@ -220,21 +311,32 @@ export class CollisionCheckManager{
 
     
     public TerrainYDiffCollisionCheck(creature:Creature, isPrediction=false, isUpdateRendering = true, isReadRenderValue = false){
+        // [PERF Pkg-D] Skip-on-no-move. Terrain cubes are static, so if the
+        // creature hasn't moved this frame (and we're on the normal logic
+        // path, not the render-interpolation path) the previous frame's
+        // Y-correction is still valid — no need to re-walk the terrain
+        // node tree. Bails out before we even touch the cache.
+        if (!isReadRenderValue && creature.lastLogicPosition
+            && creature.logicPosition.x === creature.lastLogicPosition.x
+            && creature.logicPosition.z === creature.lastLogicPosition.z) {
+            return;
+        }
+
         let myLogicRotation = isReadRenderValue ? creature.RenderRotation : creature.logicRotation;
 
         //和矩形障碍物进行碰撞检测
+        // [PERF Pkg-D] Build the terrain cache once (single identity + length
+        // compare on subsequent frames).
+        this._ensureTerrainCacheBuilt();
         let terrainYDiffNodeArr = BattleManager.Instance.TerrainYDiffNode?.children;
         if(terrainYDiffNodeArr) {
             for (let i = 0; i < terrainYDiffNodeArr.length; i++) {
-                // if ((!creature.characterDefine.IsCollision && !creature.isTuiKaiing && !creature.isRepeling) || creature.IsDeath){  //死亡或未开启碰撞
-                //     continue;
-                // }
                 let rectObstaclesNode = terrainYDiffNodeArr[i];
                 let creatureLogicPosition = isReadRenderValue ? creature.CollisionTempVec3_2 : creature.CollisionTempVec3;
                 this.CreatureTerrainYDiffObstacleCollisionCheck(creature, creatureLogicPosition, rectObstaclesNode, myLogicRotation, isPrediction, isUpdateRendering);
             }
         }
-        
+
     }
     /**
      * 碰撞检测
@@ -574,19 +676,36 @@ export class CollisionCheckManager{
 
     
     public CreatureTerrainYDiffObstacleCollisionCheck(creature:Creature, creatureLogicPosition:Vec3, rectObstaclesNode:Node, myLogicRotation:Vec3, isPrediction=false, isUpdateRendering = true, isFlash = false):boolean{
-        let width = LogicRenderConvert.RenderToLogic_Value(rectObstaclesNode.scale.x);  
-        let long_ = LogicRenderConvert.RenderToLogic_Value(rectObstaclesNode.scale.z);
+        // [PERF Pkg-D] Look up cached terrain geometry — saves getWorldPosition
+        // + getRotation().getEulerAngles() + 2× RenderToLogic_Value per call,
+        // and enables the AABB pre-reject below.
+        let geo = this._terrainCacheByNode ? this._terrainCacheByNode.get(rectObstaclesNode) : null;
+        let width: number, long_: number;
+        if (geo) {
+            // Cheap AABB reject — 4 int compares. Trace data showed creatures
+            // hit the geometry math against terrain cubes that obviously
+            // couldn't reach them.
+            if (creature._isShapeCircle &&
+                !this._aabbOverlapsCircle(geo, creatureLogicPosition.x, creatureLogicPosition.z, creature._radiusLogic)) {
+                return false;
+            }
+            this.rectObstaclesLogicPosition.set(geo.logicX, geo.logicY, geo.logicZ);
+            this.rectObstaclesLogicRotation.set(0, geo.eulerY, 0);
+            width = geo.width;
+            long_ = geo.length;
+        } else {
+            // Legacy fallback (very-early-init, before the cache exists).
+            width = LogicRenderConvert.RenderToLogic_Value(rectObstaclesNode.scale.x);
+            long_ = LogicRenderConvert.RenderToLogic_Value(rectObstaclesNode.scale.z);
+            rectObstaclesNode.getWorldPosition(this.rectObstaclesRenderPosition);
+            LogicRenderConvert.RenderToLogic_TwoVec3(this.rectObstaclesLogicPosition, this.rectObstaclesRenderPosition);
+            rectObstaclesNode.getRotation().getEulerAngles(this.rectObstaclesLogicRotation);
+        }
         let logicX = creatureLogicPosition.x;
         let logicY = creatureLogicPosition.y;
         let logicZ = creatureLogicPosition.z;
 
         let isCollision:boolean=false;  //是否碰撞
-        rectObstaclesNode.getWorldPosition(this.rectObstaclesRenderPosition);
-        LogicRenderConvert.RenderToLogic_TwoVec3(this.rectObstaclesLogicPosition, this.rectObstaclesRenderPosition);
-        rectObstaclesNode.getRotation().getEulerAngles(this.rectObstaclesLogicRotation);
-        // [PERF] Cached shape boolean + cached radius. TerrainYDiff
-        // obstacles aren't in the rect-geo cache (separate node tree), so
-        // the getWorldPosition calls above stay.
         if(creature._isShapeCircle){  //自己为圆形
             isCollision=MathUtil.CollideCircleAndRectRotateRevise(creatureLogicPosition, creature._radiusLogic,
             this.rectObstaclesLogicPosition, width, long_, creature._amend, 360-this.rectObstaclesLogicRotation.y);
