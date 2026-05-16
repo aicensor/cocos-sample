@@ -11,6 +11,7 @@ import { CreatureType } from './enums/CreatureType';
 import { User } from '../../Models/User';
 import { TweenPosition } from './Utils/Tween/TweenPosition';
 import { BattleGlobal } from './Utils/BattleGlobal';
+import { setPositionVec3IfChanged, setUniformScaleIfChanged } from './Utils/TransformOpt';
 const { ccclass, property } = _decorator;
 /**
  * 世界元素
@@ -43,7 +44,7 @@ export class UIWorldElement extends Component {
     }
     
     updateRendering(){
-        if(this.owner && this.cameraComponent){ 
+        if(this.owner && this.cameraComponent){
            if(this.isExecuteOnce && this.isExecute){  //只执行一次，并且已经执行
              return;
            }
@@ -51,34 +52,46 @@ export class UIWorldElement extends Component {
             this.owner.node.parent.getWorldPosition(this.worldVec3);
            let pos = this.worldVec3.add3f(0, this.height, 0);
 
-           
+
           this.cameraComponent.convertToUINode(pos, this.node.parent, this.uiVec3);
           // this.cameraComponent.camera.update();
-          
 
-          if(this.type == 1){  //血条
-              this.node.position=this.uiVec3;            
-              if(!this.owner.IsShowHpNode || this.currentSize.width / 2 < Math.abs(this.uiVec3.x)){
-                this.node.active = false;
-              }else{
-                this.node.active = true;
-              }
-          }else if(this.type == 2 || this.type == 3){  //飘字、掉落
-            this.node.position=this.uiVec3;
-            if(this.currentSize.width / 2 < Math.abs(this.uiVec3.x)){
-              this.node.active = false;
-            }else{
-              this.node.active = true;
-            }
+          // [PERF Pkg-B/C] Off-screen short-circuit. The legacy code set
+          // position + scale FIRST, then toggled active — meaning every
+          // off-screen frame still fired setPosition + setScale + the
+          // resulting invalidateChildren walks. Now we check visibility
+          // first; off-screen elements simply deactivate and return
+          // without writing to transforms at all.
+          const halfW = this.currentSize.width / 2;
+          let visible: boolean;
+          if (this.type == 1) {       // HP bar
+              visible = this.owner.IsShowHpNode && halfW >= Math.abs(this.uiVec3.x);
+          } else if (this.type == 2 || this.type == 3) {  // popup text / drop
+              visible = halfW >= Math.abs(this.uiVec3.x);
+          } else {
+              visible = true;
           }
-          
+
+          if (!visible) {
+              if (this.node.active) this.node.active = false;
+              return;
+          }
+          if (!this.node.active) this.node.active = true;
+
+          // [PERF Pkg-B] Memoize position write. A standing creature with
+          // a static HP bar has uiVec3 unchanged across frames, so this
+          // skips the invalidateChildren walk most of the time.
+          setPositionVec3IfChanged(this.node, this.uiVec3);
+
            //计算元素大小
            let len = Vec3.distance(pos, this.camera.worldPosition);
            let scale=BattleManager.Instance.camCharDis / len ;
            scale=scale > 0.9 ? 0.9 : scale;
-           this.node.setScale(scale, scale, scale);
-          
-          //  if(this.isExecuteOnce){  //只执行一次   
+           // [PERF Pkg-B] Memoize scale write. Camera distance to a
+           // standing creature changes only when the camera moves.
+           setUniformScaleIfChanged(this.node, scale);
+
+          //  if(this.isExecuteOnce){  //只执行一次
           //   //抛出事件
           //   EventManager.Instance.dispatchObj(EventType.OnWorldElementExecuteOnceSuccess, this);
           // }

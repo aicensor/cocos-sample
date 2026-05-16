@@ -1,6 +1,8 @@
 import { TeamType2 } from "../enums/TeamType2";
 import { Node, Vec3, lerp, AnimationComponent, animation, director, Material, SkinnedMeshRenderer, Quat, tween, Tween, Canvas, Color, Texture2D, Vec2, instantiate, SkeletalAnimation, UIOpacity, SkeletalAnimationState, CapsuleCharacterController } from "cc";
 import { LogicRenderConvert } from "../Utils/LogicRenderConvert";
+import { setWorldPositionIfChanged, setWorldPositionVec3IfChanged } from "../Utils/TransformOpt";
+import { DesyncDetector } from "../Utils/DesyncDetector";
 import { MathUtil } from "../../../Utils/MathUtil";
 import { NetConfig } from "../../../Network/NetConfig";
 import { UIHpBar } from "../UIHpBar";
@@ -519,8 +521,14 @@ export class Creature implements IStateRollback {
     if (this.battleAttribute.CanMoveCount > 0 && (isAiMove || (!this.IsDisplacementing && !this.isTuiKaiing && !this.isRepeling && !this.IsFollowingCaster))) {  //不能移动并且非位移中
       return false;
     }
-    // —— 诊断：跟踪玩家 logicPosition 每次写入，找出谁在帧间回退位置
-    if (!isPrediction && this === BattleManager.Instance.currentCharacter) {
+    // [PERF Pkg-B drive-by] Desync-investigation diagnostic. Originally fired
+    // for every currentCharacter position write that moved > 5 logic units —
+    // typical character motion is ~10-50 lu/frame so it ran every frame and
+    // allocated `new Error().stack` + a split + slice + join per call. Now
+    // gated behind the same DesyncDetector.enabled master switch the rngTrace
+    // capture uses; silenced in production, available with one DevTools call:
+    //     DesyncDetector.setEnabled(true)
+    if (DesyncDetector.enabled && !isPrediction && this === BattleManager.Instance.currentCharacter) {
       let oldX = this.logicPosition.x | 0;
       let oldZ = this.logicPosition.z | 0;
       let dx = (logicX | 0) - oldX;
@@ -549,7 +557,9 @@ export class Creature implements IStateRollback {
           //   this.node.parent.worldPosition.z - this.renderPosition.z
           // ));
         } else {
-        this.node.parent.setWorldPosition(this.renderPosition.x, this.renderPosition.y, this.renderPosition.z);
+        // [PERF Pkg-B] Cheap memoize insurance. Flash teleports so this
+        // path usually does write — the eps check is ~3 float compares.
+        setWorldPositionIfChanged(this.node.parent, this.renderPosition.x, this.renderPosition.y, this.renderPosition.z);
       }
     }
     }
@@ -583,12 +593,16 @@ export class Creature implements IStateRollback {
         // console.log("===update character===");
 
       }
-      if(isLerp){  //插值位置       
-        Vec3.lerp(this.posTemp, nodeParent.worldPosition, this.renderPosition, (this.isDisplacementing || this.isTuiKaiing || this.isRepeling || this.IsFollowingCaster) ? 0.3 : 
-        ((!BattleGlobal.isStandaloneFlag && (!this.user || this.user.id != User.Instance.user.id)) ? BattleGlobal.creatureChaZhi2 : BattleGlobal.creatureChaZhi)); 
-        nodeParent.setWorldPosition(this.posTemp);
+      if(isLerp){  //插值位置
+        Vec3.lerp(this.posTemp, nodeParent.worldPosition, this.renderPosition, (this.isDisplacementing || this.isTuiKaiing || this.isRepeling || this.IsFollowingCaster) ? 0.3 :
+        ((!BattleGlobal.isStandaloneFlag && (!this.user || this.user.id != User.Instance.user.id)) ? BattleGlobal.creatureChaZhi2 : BattleGlobal.creatureChaZhi));
+        // [PERF Pkg-B] When a standing creature reaches its target, posTemp
+        // converges on nodeParent.worldPosition — every subsequent frame
+        // we'd setWorldPosition(samePos) and pay an invalidateChildren
+        // walk for nothing. Skip when within ~1 logic unit.
+        setWorldPositionVec3IfChanged(nodeParent, this.posTemp);
       }else{
-        nodeParent.setWorldPosition(this.renderPosition.x, this.renderPosition.y, this.renderPosition.z);
+        setWorldPositionIfChanged(nodeParent, this.renderPosition.x, this.renderPosition.y, this.renderPosition.z);
       }
     }
     }
