@@ -30,15 +30,25 @@ export class UIWorldElementManager extends Component {
     public dropNode:Node;
 
     public uiWorldElementMap=new HashMap();
+    // [PERF Pkg-C] Parallel ordered list of all live world-UI elements.
+    // Replaces `for (let id in uiWorldElementMap.data)` in updateRendering
+    // — same determinism + perf reasoning as the creatureMap fix:
+    //   - for-in on a Map-being-used-as-plain-object has engine-defined
+    //     iteration order
+    //   - the new-Array allocation on each .values() call was a per-frame
+    //     GC contributor
+    // Maintained in lockstep with the existing add/remove paths below.
+    private orderedElements: Array<UIWorldElement> = [];
 
     private idx:number = 1;
     private get ID()
     {
-        return this.idx++; 
+        return this.idx++;
     }
 
     private Clear(){
         this.uiWorldElementMap.clear();
+        this.orderedElements.length = 0;
     }
 
 
@@ -84,6 +94,7 @@ export class UIWorldElementManager extends Component {
 
         uiWorldElement.id = this.ID;
         this.uiWorldElementMap.put(uiWorldElement.id, uiWorldElement);
+        this.orderedElements.push(uiWorldElement);
 
     }
 
@@ -95,11 +106,22 @@ export class UIWorldElementManager extends Component {
         if(creature.hpBarNode){
             let uiWorldElement = creature.hpBarNode.getComponent(UIWorldElement);
             this.uiWorldElementMap.remove(uiWorldElement.id);
+            this._removeFromOrdered(uiWorldElement);
 
             // creature.hpBarNode.destroy();
             // creature.hpBarNode=null;
             creature.hpBarNode.removeFromParent();  // 将节点从父亲节点移除
             PoolManager.instance.putNode(creature.hpBarNode);  //回收到对象池
+        }
+    }
+
+    /** [PERF Pkg-C] Linear scan O(n) — n is at most ~58 (20 HP bars + 30
+     *  popup-text + 8 drops), and removes are rare (death / despawn /
+     *  popup expiry), so this stays trivially cheap. */
+    private _removeFromOrdered(el: UIWorldElement): void {
+        const arr = this.orderedElements;
+        for (let i = 0; i < arr.length; i++) {
+            if (arr[i] === el) { arr.splice(i, 1); return; }
         }
     }
 
@@ -131,6 +153,7 @@ export class UIWorldElementManager extends Component {
 
         uiWorldElement.id = this.ID;
         this.uiWorldElementMap.put(uiWorldElement.id, uiWorldElement);
+        this.orderedElements.push(uiWorldElement);
 
     }
 
@@ -141,6 +164,7 @@ export class UIWorldElementManager extends Component {
         if(uiPopupText){
             let uiWorldElement = uiPopupText.node.getComponent(UIWorldElement);
             this.uiWorldElementMap.remove(uiWorldElement.id);
+            this._removeFromOrdered(uiWorldElement);
 
             uiPopupText.node.removeFromParent();  // 将节点从父亲节点移除
             EventManager.Instance.removeAll(uiWorldElement);
@@ -170,7 +194,8 @@ export class UIWorldElementManager extends Component {
  
          uiWorldElement.id = this.ID;
          this.uiWorldElementMap.put(uiWorldElement.id, uiWorldElement);
-  
+         this.orderedElements.push(uiWorldElement);
+
          return uiDrops;
      }
 
@@ -182,7 +207,8 @@ export class UIWorldElementManager extends Component {
         if(uiDrops){
           let uiWorldElement = uiDrops.node.getComponent(UIWorldElement);
           this.uiWorldElementMap.remove(uiWorldElement.id);
-  
+          this._removeFromOrdered(uiWorldElement);
+
           uiDrops.node.removeFromParent();  // 将节点从父亲节点移除
           EventManager.Instance.removeAll(uiWorldElement);
           PoolManager.instance.putNode(uiDrops.node);  //回收到对象池
@@ -194,13 +220,13 @@ export class UIWorldElementManager extends Component {
 
 
     public updateRendering(){
-        if(!this.uiWorldElementMap){
-            return;
-        }
-        let uiWorldElementData = this.uiWorldElementMap.data;
-        for(let id in uiWorldElementData){
-            let uiWorldElement = this.uiWorldElementMap.get(id) as UIWorldElement;
-            uiWorldElement.updateRendering();
+        // [PERF Pkg-C] Walk the ordered list directly — replaces the
+        // legacy for-in over uiWorldElementMap.data (Map-as-plain-object,
+        // engine-defined iteration order, and a per-call HashMap.get()
+        // round-trip).  Same iteration order on every client.
+        const arr = this.orderedElements;
+        for (let i = 0; i < arr.length; i++) {
+            arr[i].updateRendering();
         }
     }
 

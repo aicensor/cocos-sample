@@ -62,12 +62,20 @@ export class UIWorldElement extends Component {
           // resulting invalidateChildren walks. Now we check visibility
           // first; off-screen elements simply deactivate and return
           // without writing to transforms at all.
-          const halfW = this.currentSize.width / 2;
+          // [PERF Pkg-C] Extended to vertical axis: legacy code only
+          // tested X. Padding of 1.2× lets things just-off-screen still
+          // be active so they can scroll back in smoothly without a
+          // pop-on flicker.
+          const halfW = this.currentSize.width / 2 * 1.2;
+          const halfH = this.currentSize.height / 2 * 1.2;
           let visible: boolean;
           if (this.type == 1) {       // HP bar
-              visible = this.owner.IsShowHpNode && halfW >= Math.abs(this.uiVec3.x);
+              visible = this.owner.IsShowHpNode
+                     && halfW >= Math.abs(this.uiVec3.x)
+                     && halfH >= Math.abs(this.uiVec3.y);
           } else if (this.type == 2 || this.type == 3) {  // popup text / drop
-              visible = halfW >= Math.abs(this.uiVec3.x);
+              visible = halfW >= Math.abs(this.uiVec3.x)
+                     && halfH >= Math.abs(this.uiVec3.y);
           } else {
               visible = true;
           }
