@@ -678,13 +678,23 @@ export class BattleManager extends Component {
     CharacterManager.Instance.birthPlaceWindHp(frameId, TeamType2.Red);
 
     // 同步生物逻辑
-    let creatureList = CreatureManager.Instance.creatureMap.values();
+    // [PERF] Walk the ordered list directly — was allocating a fresh
+    // array each frame via creatureMap.values() (which keys/values the
+    // underlying Map-as-object and pushes into a new array).
+    let creatureList = CreatureManager.Instance.orderedCreatureList;
     for (let i = 0; i < creatureList.length; i++) {
-      let creature = creatureList[i] as Creature;      
+      let creature = creatureList[i];
       creature.LogicUpdate(frameId);
     }
     //同步刷怪管理器
     SpawnMonManager.Instance.LogicUpdate(frameId);
+
+    // [PERF] Stamp the current logic frame on CreatureManager so the
+    // spatial grid built inside FindUnitsInRange can detect when it's
+    // stale and rebuild once per frame. Done AFTER the LogicUpdate loop
+    // so the grid reflects post-movement positions for everything else
+    // that runs this frame (bullets, skills, AoE damage ticks).
+    CreatureManager.Instance.currentLogicFrame = frameId;
 
     // Determinism probe: broadcast (frame, seed, alive) to peer tabs in the
     // same browser via BroadcastChannel. The DesyncDetector logs [DESYNC]
@@ -696,9 +706,10 @@ export class BattleManager extends Component {
     // avoids the O(creatures) walk in the first place.)
     if (DesyncDetector.enabled) {
       let aliveCount = 0;
-      let creatureListProbe = CreatureManager.Instance.creatureMap.values();
+      // [PERF] Ordered list — no per-frame allocation.
+      let creatureListProbe = CreatureManager.Instance.orderedCreatureList;
       for (let i = 0; i < creatureListProbe.length; i++) {
-        let c = creatureListProbe[i] as Creature;
+        let c = creatureListProbe[i];
         if (c && !c.IsDeath) aliveCount++;
       }
       DesyncDetector.report(frameId, RandomUtil.seed, aliveCount, RandomUtil.cumulativeCalls, User.Instance?.room?.id ?? -1);
