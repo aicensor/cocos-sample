@@ -689,16 +689,12 @@ export class BattleGlobal {
     if (!animationController) {
       return;
     }
-    // for (let key in AniState) {
-    //   if (key == AniState[aniState] || key == AniState[AniState.IsGhost] || key == AniState[AniState.IsChangeMoveAni]) {
-    //     continue;
-    //   }
-    //   animationController.setValue(key, false);
-    // }
-      console.log('IschangeMoveAni - ', AniState[aniState], ' :', value);
-
+    // [PERF Pkg-E] Stripped per-call "IschangeMoveAni" diagnostic log
+    // (this was the hottest single line in the animation pipeline).
+    // Also dropped the orphan `animationController.setValue_experimental`
+    // expression-statement below — it just reads a method reference and
+    // discards it, doing nothing useful and adding lookup cost per call.
     animationController.setValue(AniState[aniState], value);
-    animationController.setValue_experimental
   }
 
   /**

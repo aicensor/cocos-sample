@@ -1305,7 +1305,11 @@ export class Creature implements IStateRollback {
 
   private hitOffset: Vec3 = new Vec3();
   public GetHitOffset(HitHeightScale: number = 0.8): Vec3 {
-    console.log('hitheightscale : ', HitHeightScale);
+    // [PERF Pkg-E] Stripped per-call "hitheightscale" console.log — this
+    // function was 0.63% of total CPU in the profile and most of that
+    // was the log; the actual body sets one Vec3 and returns it.
+    // (HitHeightScale parameter is unused — commented out below — but
+    // keeping the signature so callers don't have to change.)
     // this.hitOffset.set(0, this.characterDefine.Height * HitHeightScale, 0);
     this.hitOffset.set(0, this.characterDefine.Height * 0.5, 0);
     return this.hitOffset;
@@ -1386,25 +1390,28 @@ export class Creature implements IStateRollback {
     return this.animationController.getValue(AniState[aniState]);
   }
 
+  // [PERF Pkg-E] Per-creature cache of the most recent value written
+  // for each AniState key.  Skipping no-op writes saves both the
+  // BattleGlobal.SetAnimBooleanValue call and (more importantly) the
+  // downstream animationController.setValue, which re-evaluates the
+  // animation state machine on every set even when the value is
+  // unchanged. Profile data put SetBooleanValue + SetAnimBooleanValue
+  // together at ~1% of total CPU; most of those writes were redundant.
+  private _lastAniValues: { [key: number]: any } = {};
+
   public SetBooleanValue(aniState: AniState, value: any) {
     if (!aniState) {
       return;
     }
+    // [PERF Pkg-E] Memoize — skip when last-written value already matches.
+    if (this._lastAniValues[aniState] === value) {
+      return;
+    }
+    this._lastAniValues[aniState] = value;
 
-    // if (value) {
-    //   this.aniState = aniState;
-    // }
-    
-    // BattleGlobal.SetAnim(aniState, value, this.animationController); // Blocked by kky1106 origin code
-
-    // // Added by kky1106
-    // if(this.mSkeletonAnimation != null){          
-    //   let ani = this.getString(aniState);
-    //   this.playSkelAni(ani);                
-    // }
-    console.log("===SetBooleanValue===" + AniState[aniState] + " : " + aniState);
+    // [PERF Pkg-E] Stripped per-call "===SetBooleanValue===" diagnostic
+    // (string concat + IPC if devtools attached).
     BattleGlobal.SetAnimBooleanValue(aniState, value, this.animationController);
-    // ---end  
   }
 
   /**
