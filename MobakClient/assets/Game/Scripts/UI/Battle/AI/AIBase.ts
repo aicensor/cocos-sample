@@ -62,7 +62,17 @@ export class AIBase implements IStateRollback {
     this.context.isPriorityHitTarget = true;  //优先伤害当前选择的目标
   }
 
-  /**  
+  // [PERF Pkg-A] AI cast-probe throttle. Fight-state AIs called CastSkill
+  // (-> Cast -> CanCast -> Distance3 sqrt) every single logic frame.
+  // Humans can't input faster than ~5Hz, and skill cooldowns dominate the
+  // actual cadence anyway, so probing every frame just to discover "still
+  // on cooldown" was pure waste. We now probe every AI_TICK_INTERVAL
+  // frames per AI, with a deterministic per-entity offset so all AIs
+  // don't pile onto the same frame.  Stays deterministic across clients:
+  // frameId is identical lockstep, entityId is assigned identically.
+  private static readonly AI_TICK_INTERVAL: number = 3;
+
+  /**
   * 逻辑更新
   */
   public LogicUpdate(frameId: number) {
@@ -72,6 +82,13 @@ export class AIBase implements IStateRollback {
 
     if (this.aiState == Constant.AIState.fight) {  //战斗 AAAAA
       if (this.owner.IsDeath || !this.target || this.target.IsDeath || !this.inRangeSkill || !this.owner.SkillMgr.ValidateSkillActionPlayEnd()) {
+        return;
+      }
+      // [PERF Pkg-A] Throttle gate.  Each AI fires on (frameId + entityId)
+      // % AI_TICK_INTERVAL == 0, giving each AI a stable rotation of which
+      // frames it owns.  Worst-case skill cast latency: (AI_TICK_INTERVAL-1)
+      // frames = ~67ms at 30Hz, well below human-perceptible.
+      if (((frameId + this.owner.entityId) % AIBase.AI_TICK_INTERVAL) !== 0) {
         return;
       }
       let newDegree = Math.round(MathUtil.GetAngle(this.target.logicPosition.z - this.owner.logicPosition.z, this.target.logicPosition.x - this.owner.logicPosition.x));

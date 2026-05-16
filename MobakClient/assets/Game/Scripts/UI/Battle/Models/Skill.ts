@@ -176,6 +176,15 @@ export class Skill implements IStateRollback {
     if (this.Status != SkillStatus.None) {
         return SkillResult.Casting;
       }
+    // [PERF Pkg-A] Moved the cd check up here, BEFORE the range check.
+    // The trace showed CanCast being called every frame for every AI
+    // skill (via AIBase.LogicUpdate -> CastSkill -> Cast -> CanCast);
+    // most of those calls were for skills on cooldown.  The range check
+    // below does Distance3 (sqrt) + RenderToLogic_Value, so short-circuiting
+    // on cooldown saves the bulk of the work for the common case.
+    if (this.cd > 0) {
+      return SkillResult.CoolDown;
+    }
     if (this.CastTargetStr == TargetType[TargetType.SelectedRange]) {  //选择范围
       if (this.Owner.Distance3(context.logicPositionX, context.logicPositionZ) > LogicRenderConvert.RenderToLogic_Value(this.Define.CastRange)) {
         // console.warn('超出施法范围 SelectedRange')
@@ -205,19 +214,7 @@ export class Skill implements IStateRollback {
           return SkillResult.OutOfRange;
         }
         }
-        // if (this.Owner.Distance3(targetLogicPosition.x, targetLogicPosition.z) > LogicRenderConvert.RenderToLogic_Value(this.Define.CastRange + context.Target.characterDefine.Radius + 0.5)) {
-        //   // console.warn('超出施法范围 存在目标')
-        //   return SkillResult.OutOfRange;
-        // }
       }
-    }    
-
-    if (this.Owner?.user?.username == '9') {
-      console.log('');
-    }
-    //console.log('skill-cd skillId : ' + this.Define.ID + ' check point cd : ', this.cd);
-    if (this.cd > 0) {
-      return SkillResult.CoolDown;
     }
     return SkillResult.Ok;
   }
@@ -336,16 +333,14 @@ export class Skill implements IStateRollback {
   // }
 
   public Cast(context: BattleContext, _subsequentIndex?: number): SkillResult {
-    console.log('skill error  - skill try to cast in Skill.ts  skillId : ', this.Define.ID);
-
-    if (this.Owner?.user?.username == '9') {
-      console.log('username 9 : ');
-    }
-    if (this.Define.ID == -101) {
-      let a = 1;
-    }
+    // [PERF Pkg-A] Cast was the #1 hot leaf in the profile (17.7% of total
+    // frame time). The single biggest contributor was 2-3 unconditional
+    // console.log calls at the entry that fired on EVERY invocation —
+    // and AIBase.LogicUpdate calls CastSkill once per frame per AI in the
+    // fight state, so this fired 80-100x/frame.  Stripped.  The username
+    // == '9' debug switch and the ID == -101 dead branch were also dead
+    // diagnostic chatter — removed.
     let result = this.CanCast(context);
-    console.log('skill error  - skill try to cast in Skill.ts  result = this.CanCast(context)  result is : ', result);
 
     if (result == SkillResult.Ok) {
       if (this.stackAddedSkillID) {
@@ -407,9 +402,11 @@ export class Skill implements IStateRollback {
         context.logicPositionX = this.Owner.logicPosition.x;
         context.logicPositionZ = this.Owner.logicPosition.z;
       }
-      console.log("Skill.Cast(): this.define = ", this.Define)
+      // [PERF Pkg-A] Stripped per-cast "Skill.Cast(): this.define =" and
+      // "rotate error context.dirDegress" diagnostic chatter — both were
+      // hot per-cast log calls (Define object stringification is itself
+      // expensive on Cocos's reactive @property decorators).
       if (this.Define.isTowardTarget) {
-        console.log('rotate error context.dirDegress in skill.ts - ', context.dirDegree);
         this.Owner.lastSkillCastDegree = context.dirDegree;
         this.Owner.RotateHandle(context.dirDegree, undefined, undefined, context.isImmRotate);
       }

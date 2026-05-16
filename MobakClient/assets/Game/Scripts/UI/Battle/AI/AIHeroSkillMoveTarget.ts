@@ -36,7 +36,9 @@ export class AIHeroSkillMoveTarget extends AIBase{
         } else {
           isMoveEndFlag = super.DirTargetMove(undefined, undefined, this.maxCastRangeLogic);
         }
-        console.log("AIHeroSkillMoveTarget.LogicUpdate(): isMoveEndFlag = ", isMoveEndFlag)
+        // [PERF Pkg-A] Stripped per-frame "isMoveEndFlag" diagnostic — this
+        // fired every frame any AI was in a "move to skill cast position"
+        // state, costing argument coercion + IPC if devtools was attached.
         if(isMoveEndFlag){  //移动结束
           if(this.owner.lastSkillRotateAngle != -1){
             this.context.dirDegree = this.owner.lastSkillRotateAngle;
