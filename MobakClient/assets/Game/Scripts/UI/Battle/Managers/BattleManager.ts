@@ -67,6 +67,7 @@ import { LoadResUtil } from 'db://assets/Scripts/Utils/LoadResUtil';
 import { LoadingManager } from '../../../LoadingManager';
 import proto from '../../../../Proto/proto.js';
 import { RenderScaleOpt } from '../Utils/RenderScaleOpt';
+import { ChasingBudgetOpt } from '../Utils/ChasingBudgetOpt';
 
 
 @ccclass('BattleManager')
@@ -561,9 +562,43 @@ export class BattleManager extends Component {
     this.fastestWaitTime = fastestWaitTime;
     //处理帧操作
     if (BattleGlobal.isChasingFrameFlag) {
-      // console.log("===ChasingFrame===" + fastestWaitTime);
-      let handlerFrameResult = await this.OnHandlerFrame(); 
-      BattleData.RepairFrameRequest(handlerFrameResult, fastestWaitTime); 
+      // [PERF Pkg-G] Budgeted catch-up loop. When ENABLED, runs multiple
+      // OnHandlerFrames per render tick (faster recovery from network
+      // jitter) but bails out the instant cumulative time exceeds
+      // BUDGET_MS so the render loop never blocks long enough to drop
+      // a visible frame. When DISABLED, falls through to the original
+      // single-frame-per-tick behavior — bit-for-bit identical to the
+      // pre-Pkg-G code path.
+      if (ChasingBudgetOpt.shouldUseBudgetedLoop()) {
+        const start = ChasingBudgetOpt.now();
+        const budgetMs = ChasingBudgetOpt.getBudgetMs();
+        const maxFrames = ChasingBudgetOpt.getMaxFramesPerTick();
+        let processed = 0;
+        let budgetHit = false;
+        while (BattleGlobal.isChasingFrameFlag) {
+          // Always do at least one frame per tick (preserves legacy
+          // throughput when each OnHandlerFrame is already slower than
+          // the budget on its own).
+          const handlerFrameResult = await this.OnHandlerFrame();
+          BattleData.RepairFrameRequest(handlerFrameResult, fastestWaitTime);
+          processed++;
+          if (processed >= maxFrames) break;
+          if (ChasingBudgetOpt.now() - start > budgetMs) {
+            budgetHit = true;
+            break;
+          }
+        }
+        ChasingBudgetOpt.onTickEnd(
+          processed,
+          ChasingBudgetOpt.now() - start,
+          budgetHit
+        );
+      } else {
+        // Legacy single-frame path. Identical to original code.
+        // console.log("===ChasingFrame===" + fastestWaitTime);
+        let handlerFrameResult = await this.OnHandlerFrame();
+        BattleData.RepairFrameRequest(handlerFrameResult, fastestWaitTime);
+      }
     }
 
     //预表现
