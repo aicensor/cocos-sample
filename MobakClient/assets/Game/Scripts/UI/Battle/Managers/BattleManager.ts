@@ -66,6 +66,7 @@ import { MessageBox } from '../../Common/MessageBox';
 import { LoadResUtil } from 'db://assets/Scripts/Utils/LoadResUtil';
 import { LoadingManager } from '../../../LoadingManager';
 import proto from '../../../../Proto/proto.js';
+import { RenderScaleOpt } from '../Utils/RenderScaleOpt';
 
 
 @ccclass('BattleManager')
@@ -172,7 +173,7 @@ export class BattleManager extends Component {
     this.Clear();
     if (Constant.IsTestHeroMode) {
       this.doPreloadForTest();
-    } else { 
+    } else {
       // this.start2();
     }
 
@@ -344,6 +345,11 @@ export class BattleManager extends Component {
     this.isAddListener = false;
     // SoundManager.Instance.PlayMusic(SoundDefine.Music_Battle);
     this.cameraComponent = this.camera.getComponent(CameraComponent);
+
+    // [PERF Pkg-F] Apply 3D-only render-scale once the battle camera is
+    // available. No-op when RenderScaleOpt.RENDER_SCALE >= 1.0. UI cameras
+    // are not touched — skill buttons / HP / minimap stay native sharp.
+    RenderScaleOpt.apply(this.cameraComponent);
 
     this.percent_ = 5;
     BattleGlobal.init();  //战斗数据初始化, AAAAAAA
@@ -1124,6 +1130,9 @@ export class BattleManager extends Component {
     clearInterval(this.fastestTimer);
     clearInterval(this.handleFrameTimer)
     this.Clear();
+    // [PERF Pkg-F] Restore native resolution so post-battle UI / menus
+    // render at sharp native scale again.
+    RenderScaleOpt.reset();
     BattleManager.Instance = null;
   }
 }
