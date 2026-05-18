@@ -1183,6 +1183,9 @@ export class BattleManager extends Component {
     // [PERF Pkg-F] Restore native resolution so post-battle UI / menus
     // render at sharp native scale again.
     RenderScaleOpt.reset();
+    // [PERF Pkg-H] Auto-download the diagnostic JSON snapshot (no-op
+    // unless Pkg-H is enabled and AUTO_SAVE_ON_BATTLE_END is true).
+    LogicFrameDiagOpt.onBattleEnd();
     BattleManager.Instance = null;
   }
 }

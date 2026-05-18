@@ -50,7 +50,7 @@ export class LogicFrameDiagOpt {
    * MASTER FLAG — when false, all methods early-return. Bit-for-bit
    * identical to a build where Pkg-H was never compiled in.
    */
-  public static readonly ENABLED: boolean = false;
+  public static readonly ENABLED: boolean = true;
 
   /**
    * Frames whose total OnHandlerFrame cost exceeds this threshold (ms)
@@ -79,6 +79,27 @@ export class LogicFrameDiagOpt {
    */
   public static readonly RING_SIZE: number = 100;
 
+  /**
+   * When true, automatically triggers a browser download of the full
+   * diagnostic JSON when the battle scene is torn down (BattleManager.
+   * onDestroy). No manual copy/paste needed — the file appears in your
+   * browser's Downloads folder named `LogicFrameDiag_<timestamp>.json`.
+   *
+   * On Android remote-debug the download lands in the device's
+   * Downloads folder (find via the phone's file manager).
+   */
+  public static readonly AUTO_SAVE_ON_BATTLE_END: boolean = true;
+
+  /**
+   * Periodic auto-save every N ms (in addition to AUTO_SAVE_ON_BATTLE_END).
+   * Set > 0 to protect against match crashes / app kills before the
+   * battle-end save runs. 0 disables.
+   *
+   * Example: 60000 = save once a minute. Each save is a separate file.
+   * Recommended: leave OFF unless you've seen the battle-end save miss.
+   */
+  public static readonly AUTO_SAVE_INTERVAL_MS: number = 0;
+
   // ---------- per-frame state ----------
   private static _inFrame = false;
   private static _frameId = -1;
@@ -96,6 +117,33 @@ export class LogicFrameDiagOpt {
   private static _maxFrameMs = 0;
   private static _maxFrameId = -1;
   private static _lastSummaryMs = 0;
+  private static _sessionStartMs = 0;
+  private static _lastAutoSaveMs = 0;
+
+  // ---------- cumulative event counters (across the whole session) ----------
+  private static _cumCasts = 0;
+  private static _cumHits = 0;
+  private static _cumSpawns = 0;
+  private static _cumDeaths = 0;
+
+  // ---------- frame-time histogram (full distribution, cheap to maintain) ----------
+  // Bucket upper bounds in ms (inclusive). Index N = "frames with elapsed <= BUCKETS[N]".
+  // Last entry catches everything above.
+  private static readonly _BUCKET_UB: ReadonlyArray<number> = [
+    1, 2, 4, 8, 16, 32, 64, 128, Infinity,
+  ];
+  private static readonly _BUCKET_LABELS: ReadonlyArray<string> = [
+    "<=1ms",
+    "1-2ms",
+    "2-4ms",
+    "4-8ms",
+    "8-16ms",
+    "16-32ms",
+    "32-64ms",
+    "64-128ms",
+    ">128ms",
+  ];
+  private static _histogram: number[] = new Array(9).fill(0);
 
   // ---------- heavy-frame ring buffer ----------
   private static _ring: Array<HeavyFrameRecord> = [];
@@ -103,6 +151,10 @@ export class LogicFrameDiagOpt {
   /** Start a logic frame. Call at the very top of OnHandlerFrame. */
   public static frameStart(frameId: number, creatureCount: number): void {
     if (!LogicFrameDiagOpt.ENABLED) return;
+    if (this._sessionStartMs === 0) {
+      this._sessionStartMs = LogicFrameDiagOpt._now();
+      this._lastAutoSaveMs = this._sessionStartMs;
+    }
     this._inFrame = true;
     this._frameId = frameId;
     this._creatureCount = creatureCount;
@@ -126,6 +178,20 @@ export class LogicFrameDiagOpt {
       this._maxFrameMs = elapsed;
       this._maxFrameId = this._frameId;
     }
+
+    // Histogram update — cheap O(log n) bucket lookup via tiny linear scan.
+    for (let i = 0; i < LogicFrameDiagOpt._BUCKET_UB.length; i++) {
+      if (elapsed <= LogicFrameDiagOpt._BUCKET_UB[i]) {
+        this._histogram[i]++;
+        break;
+      }
+    }
+
+    // Cumulative session totals.
+    this._cumCasts += this._skillCasts;
+    this._cumHits += this._damageEvents;
+    this._cumSpawns += this._spawns;
+    this._cumDeaths += this._deaths;
 
     if (elapsed > LogicFrameDiagOpt.HEAVY_THRESHOLD_MS) {
       this._heavyFrames++;
@@ -168,6 +234,14 @@ export class LogicFrameDiagOpt {
       if (now - this._lastSummaryMs > LogicFrameDiagOpt.LOG_PERIODIC_SUMMARY_MS) {
         this._lastSummaryMs = now;
         this._logPeriodicSummary();
+      }
+    }
+
+    if (LogicFrameDiagOpt.AUTO_SAVE_INTERVAL_MS > 0) {
+      const now = LogicFrameDiagOpt._now();
+      if (now - this._lastAutoSaveMs > LogicFrameDiagOpt.AUTO_SAVE_INTERVAL_MS) {
+        this._lastAutoSaveMs = now;
+        LogicFrameDiagOpt.saveJson("LogicFrameDiag_interval");
       }
     }
   }
@@ -239,7 +313,148 @@ export class LogicFrameDiagOpt {
     return LogicFrameDiagOpt.ENABLED;
   }
 
+  /**
+   * Build a complete JSON snapshot of the diagnostic state and trigger
+   * a browser download. Call from BattleManager.onDestroy via
+   * onBattleEnd() for automatic capture, or invoke directly at any time
+   * via the global `saveLogicFrameDiag()` for ad-hoc dumps.
+   *
+   * Filename: `<prefix>_<ISO-timestamp>.json`. Default prefix is
+   * "LogicFrameDiag". Lands in your browser's Downloads folder (or, on
+   * remote-debugged Android, the device's Downloads).
+   */
+  public static saveJson(prefix: string = "LogicFrameDiag"): void {
+    if (!LogicFrameDiagOpt.ENABLED) {
+      console.log("[LogicFrameDiag] disabled — nothing to save");
+      return;
+    }
+    if (typeof window === "undefined" || !window.document) {
+      console.warn("[LogicFrameDiag] no DOM available; saveJson is a no-op");
+      return;
+    }
+
+    const now = LogicFrameDiagOpt._now();
+    const durationMs =
+      this._sessionStartMs > 0 ? now - this._sessionStartMs : 0;
+    const avgFrameMs =
+      this._totalFrames > 0 ? this._sumFrameMs / this._totalFrames : 0;
+    const heavyPct =
+      this._totalFrames > 0
+        ? (this._heavyFrames / this._totalFrames) * 100
+        : 0;
+
+    // Histogram as a plain { label: count } object for readable JSON.
+    const histogramObj: { [k: string]: number } = {};
+    for (let i = 0; i < LogicFrameDiagOpt._BUCKET_LABELS.length; i++) {
+      histogramObj[LogicFrameDiagOpt._BUCKET_LABELS[i]] = this._histogram[i];
+    }
+
+    const data = {
+      meta: {
+        savedAtIso: new Date().toISOString(),
+        sessionStartMs: this._sessionStartMs,
+        sessionDurationMs: durationMs,
+        sessionDurationS: Number((durationMs / 1000).toFixed(1)),
+        heavyThresholdMs: LogicFrameDiagOpt.HEAVY_THRESHOLD_MS,
+        ringSize: LogicFrameDiagOpt.RING_SIZE,
+        userAgent:
+          typeof navigator !== "undefined" ? navigator.userAgent : "n/a",
+      },
+      aggregate: {
+        totalFrames: this._totalFrames,
+        heavyFrames: this._heavyFrames,
+        heavyPct: Number(heavyPct.toFixed(2)),
+        avgFrameMs: Number(avgFrameMs.toFixed(2)),
+        maxFrameMs: Number(this._maxFrameMs.toFixed(2)),
+        maxFrameId: this._maxFrameId,
+      },
+      cumulativeCounters: {
+        casts: this._cumCasts,
+        hits: this._cumHits,
+        spawns: this._cumSpawns,
+        deaths: this._cumDeaths,
+      },
+      histogram: histogramObj,
+      heavyFrames: this._ring.slice(),
+    };
+
+    const json = JSON.stringify(data, null, 2);
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const ts = new Date()
+      .toISOString()
+      .replace(/[:.]/g, "-")
+      .replace("T", "_")
+      .slice(0, 19);
+    const filename = prefix + "_" + ts + ".json";
+
+    try {
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      console.log(
+        "[LogicFrameDiag] saved " +
+          filename +
+          " — " +
+          (json.length / 1024).toFixed(1) +
+          " KB, " +
+          this._ring.length +
+          " heavy frames, " +
+          this._totalFrames +
+          " total frames"
+      );
+    } catch (e) {
+      console.warn("[LogicFrameDiag] saveJson failed", e);
+    } finally {
+      // Free the blob URL after a short delay (the browser needs a tick
+      // to start the download before we revoke).
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  }
+
+  /**
+   * Hook for BattleManager.onDestroy(). Auto-saves the diag JSON if
+   * AUTO_SAVE_ON_BATTLE_END is true, then resets all state so the next
+   * battle starts with a clean slate.
+   */
+  public static onBattleEnd(): void {
+    if (!LogicFrameDiagOpt.ENABLED) return;
+    if (LogicFrameDiagOpt.AUTO_SAVE_ON_BATTLE_END && this._totalFrames > 0) {
+      LogicFrameDiagOpt.saveJson("LogicFrameDiag_battleEnd");
+    }
+    LogicFrameDiagOpt._resetSession();
+  }
+
   // ---------- internals ----------
+
+  private static _resetSession(): void {
+    this._inFrame = false;
+    this._frameId = -1;
+    this._frameStartMs = 0;
+    this._creatureCount = 0;
+    this._skillCasts = 0;
+    this._damageEvents = 0;
+    this._spawns = 0;
+    this._deaths = 0;
+    this._totalFrames = 0;
+    this._heavyFrames = 0;
+    this._sumFrameMs = 0;
+    this._maxFrameMs = 0;
+    this._maxFrameId = -1;
+    this._lastSummaryMs = 0;
+    this._sessionStartMs = 0;
+    this._lastAutoSaveMs = 0;
+    this._cumCasts = 0;
+    this._cumHits = 0;
+    this._cumSpawns = 0;
+    this._cumDeaths = 0;
+    this._histogram = new Array(9).fill(0);
+    this._ring.length = 0;
+  }
 
   private static _logPeriodicSummary(): void {
     if (this._totalFrames === 0) return;
@@ -279,8 +494,11 @@ interface HeavyFrameRecord {
   creatures: number;
 }
 
-// Convenience global hook for post-match debugging from the console:
-//   window.dumpLogicFrameDiag()
+// Convenience global hooks for post-match debugging from the console:
+//   dumpLogicFrameDiag()        — print heavy-frame ring to console
+//   saveLogicFrameDiag()        — download the full JSON snapshot now
 if (typeof window !== "undefined") {
   (window as any).dumpLogicFrameDiag = () => LogicFrameDiagOpt.dumpRing();
+  (window as any).saveLogicFrameDiag = (prefix?: string) =>
+    LogicFrameDiagOpt.saveJson(prefix);
 }
