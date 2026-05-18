@@ -288,6 +288,88 @@ export class LogicFrameDiagOpt {
     if (this._inFrame) this._deaths++;
   }
 
+  // ====================================================================
+  // [PERF Pkg-J] Section-timing API.
+  // --------------------------------------------------------------------
+  // Per-frame totals (the original Pkg-H feature) tell us *which* frames
+  // are heavy. Section timing tells us *which line inside the hot path*
+  // burned the time. Designed for the f390/391 mystery: a one-shot
+  // ~145 ms hitch on the first damage event of a match — almost
+  // certainly a first-call cascade (VFX warmup, Decimal init, popup
+  // pool, shader compile). The data we need is "for each call to
+  // HitTarget / DoDamage / PlayEffect etc., how long did it take, and
+  // what was the first call that exceeded threshold."
+  //
+  // Usage pattern at the call site:
+  //
+  //     const _t = LogicFrameDiagOpt.beginSection();
+  //     ...do work...
+  //     LogicFrameDiagOpt.endSection('HitTarget.PlayEffect', _t);
+  //
+  // beginSection() returns the start timestamp (or 0 when disabled, so
+  // endSection can early-out cheaply). When disabled, the entire pair
+  // costs one boolean check + one immediate return per call.
+  //
+  // Capture: per name we keep {count, totalMs, maxMs, maxFrameId, plus
+  // the FIRST measurement that exceeded SECTION_HEAVY_THRESHOLD_MS}.
+  // The "firstHeavy" snapshot is what pinpoints the one-shot warmup
+  // case — once the section warms up, subsequent calls are fast, so
+  // tracking the first-heavy frame tells us exactly where to focus.
+  // ====================================================================
+
+  /** Threshold (ms) above which a single section call is captured into
+   *  firstHeavy. 5 ms is small enough to catch sub-frame warmups but
+   *  large enough not to flood with noise. Tune for the 4× throttled
+   *  run — 5 ms throttled ≈ 1.25 ms unthrottled. */
+  public static readonly SECTION_HEAVY_THRESHOLD_MS: number = 5;
+
+  private static _sectionStats: Map<string, SectionStats> = new Map();
+
+  /** Returns a start timestamp; pass back to endSection. */
+  public static beginSection(): number {
+    if (!LogicFrameDiagOpt.ENABLED) return 0;
+    return LogicFrameDiagOpt._now();
+  }
+
+  /** Records the elapsed time under `name`. No-op when startMs is 0
+   *  (which means beginSection() was called while disabled — endSection
+   *  doesn't need to know about that case explicitly). */
+  public static endSection(name: string, startMs: number): void {
+    if (!LogicFrameDiagOpt.ENABLED) return;
+    if (startMs === 0) return;
+    const ms = LogicFrameDiagOpt._now() - startMs;
+    let stats = this._sectionStats.get(name);
+    if (!stats) {
+      stats = {
+        count: 0,
+        totalMs: 0,
+        maxMs: 0,
+        maxFrameId: -1,
+        firstHeavyMs: 0,
+        firstHeavyFrameId: -1,
+        firstHeavyElapsedMs: 0,
+      };
+      this._sectionStats.set(name, stats);
+    }
+    stats.count++;
+    stats.totalMs += ms;
+    if (ms > stats.maxMs) {
+      stats.maxMs = ms;
+      stats.maxFrameId = this._frameId;
+    }
+    if (
+      stats.firstHeavyMs === 0 &&
+      ms > LogicFrameDiagOpt.SECTION_HEAVY_THRESHOLD_MS
+    ) {
+      stats.firstHeavyMs = ms;
+      stats.firstHeavyFrameId = this._frameId;
+      stats.firstHeavyElapsedMs =
+        this._sessionStartMs > 0
+          ? LogicFrameDiagOpt._now() - this._sessionStartMs
+          : 0;
+    }
+  }
+
   /** Dump the full heavy-frame ring to the console. */
   public static dumpRing(): void {
     if (!LogicFrameDiagOpt.ENABLED) {
@@ -367,6 +449,31 @@ export class LogicFrameDiagOpt {
       histogramObj[LogicFrameDiagOpt._BUCKET_LABELS[i]] = this._histogram[i];
     }
 
+    // [PERF Pkg-J] Section aggregates. One entry per instrumented section
+    // name. firstHeavy* identifies the one-shot-warmup call that's
+    // typically responsible for early-match hitches.
+    const sectionsObj: { [k: string]: any } = {};
+    const sectionEntries: Array<[string, SectionStats]> = [];
+    this._sectionStats.forEach((stats, name) => sectionEntries.push([name, stats]));
+    // Sort by maxMs desc so the JSON reads "worst first" — easier
+    // skim-through when there are many sections.
+    sectionEntries.sort((a, b) => b[1].maxMs - a[1].maxMs);
+    for (const [name, stats] of sectionEntries) {
+      sectionsObj[name] = {
+        count: stats.count,
+        totalMs: Number(stats.totalMs.toFixed(2)),
+        avgMs:
+          stats.count > 0
+            ? Number((stats.totalMs / stats.count).toFixed(3))
+            : 0,
+        maxMs: Number(stats.maxMs.toFixed(2)),
+        maxFrameId: stats.maxFrameId,
+        firstHeavyMs: Number(stats.firstHeavyMs.toFixed(2)),
+        firstHeavyFrameId: stats.firstHeavyFrameId,
+        firstHeavyElapsedMs: Number(stats.firstHeavyElapsedMs.toFixed(0)),
+      };
+    }
+
     const data = {
       meta: {
         savedAtIso: new Date().toISOString(),
@@ -374,6 +481,7 @@ export class LogicFrameDiagOpt {
         sessionDurationMs: durationMs,
         sessionDurationS: Number((durationMs / 1000).toFixed(1)),
         heavyThresholdMs: LogicFrameDiagOpt.HEAVY_THRESHOLD_MS,
+        sectionHeavyThresholdMs: LogicFrameDiagOpt.SECTION_HEAVY_THRESHOLD_MS,
         ringSize: LogicFrameDiagOpt.RING_SIZE,
         userAgent:
           typeof navigator !== "undefined" ? navigator.userAgent : "n/a",
@@ -394,6 +502,7 @@ export class LogicFrameDiagOpt {
       },
       histogram: histogramObj,
       heavyFrames: this._ring.slice(),
+      sections: sectionsObj,
     };
 
     const json = JSON.stringify(data, null, 2);
@@ -472,6 +581,8 @@ export class LogicFrameDiagOpt {
     this._cumDeaths = 0;
     this._histogram = new Array(LogicFrameDiagOpt._BUCKET_UB.length).fill(0);
     this._ring.length = 0;
+    // [PERF Pkg-J] Clear section aggregates so a new match starts fresh.
+    this._sectionStats.clear();
   }
 
   private static _logPeriodicSummary(): void {
@@ -510,6 +621,19 @@ interface HeavyFrameRecord {
   spawns: number;
   deaths: number;
   creatures: number;
+}
+
+// [PERF Pkg-J] Per-section aggregate. `firstHeavy*` captures the FIRST
+// call that exceeded SECTION_HEAVY_THRESHOLD_MS — useful for one-shot
+// warmup detection (first VFX spawn, first Decimal init, etc.).
+interface SectionStats {
+  count: number;
+  totalMs: number;
+  maxMs: number;
+  maxFrameId: number;
+  firstHeavyMs: number;       // 0 = never exceeded threshold
+  firstHeavyFrameId: number;
+  firstHeavyElapsedMs: number; // wall-clock ms since session start
 }
 
 // Convenience global hooks for post-match debugging from the console:

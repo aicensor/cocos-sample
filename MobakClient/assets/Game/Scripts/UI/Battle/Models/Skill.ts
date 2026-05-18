@@ -1369,56 +1369,82 @@ export class Skill implements IStateRollback {
     // [PERF Pkg-H] Count individual damage/hit applications. No-op when
     // diagnostics disabled.
     LogicFrameDiagOpt.noteDamageEvent();
+    // [PERF Pkg-J] Wrap the whole function so we can compare the total
+    // self-time against the sub-section totals (any gap is the
+    // un-instrumented small lines: console.log, immunity checks, etc.).
+    const _tAll = LogicFrameDiagOpt.beginSection();
     console.log("Skill.HitTarget(): target = ", target, "perpleNum = ", peopleNum);
     if (!target) {
+      LogicFrameDiagOpt.endSection('HitTarget', _tAll);
       return;
     }
     let isPlayHitEffect:boolean = !target.IsDeath;
-    
+
     if (this.Define.ATTFator) {   //存在攻击系数
       if (this.CastTargetStr == TargetType[TargetType.Self] && (target != this.Context.Caster)) {
+        LogicFrameDiagOpt.endSection('HitTarget', _tAll);
         return;
       } else if (target == this.Context.Caster) {
+        LogicFrameDiagOpt.endSection('HitTarget', _tAll);
         return;
       } else if (target.isImmunity || target.isRetreat || target.EffectMgr.HasEffect(BuffEffect.Invincible)) {
+        LogicFrameDiagOpt.endSection('HitTarget', _tAll);
         return;
       }
 
       if (this.Define.IsCanDodge) {  //当前技能可以闪避掉
         let isDodge = this.IsDodge(target.attributes.Dodge);
-        if (isDodge) {  //闪避 
+        if (isDodge) {  //闪避
           // console.log('闪避===========')
           UIWorldElementManager.Instance.ShowPopupText(PopupType.EffectTips, target, 'AA', undefined, 0.5);
+          LogicFrameDiagOpt.endSection('HitTarget', _tAll);
           return;
         }
       }
 
       if (!onlyEffectNoDamage) {
+        // [PERF Pkg-J] Separate Decimal-heavy damage calc from the
+        // damage-application chain — they likely warm up at different
+        // times (Decimal class init vs UI/HP-bar/popup pool init).
+        const _tCalc = LogicFrameDiagOpt.beginSection();
         let damage = this.CalcSkillDamage(this.Context.Caster, target, peopleNum);
-        // console.log('===HitTarget Skill hit' +'当前技能名称='+this.Define.Name +'目标名称='+target.characterDefine.Name
-        // +'伤害='+damage.Damage +'是否暴击='+damage.Crit +'暴击率='+this.Context.Caster.attributes.CRI
-        // +'，闪避率='+target.attributes.Dodge+"，隐身="+damage.isStealth);
-  
+        LogicFrameDiagOpt.endSection('HitTarget.CalcSkillDamage', _tCalc);
+
+        const _tDmg = LogicFrameDiagOpt.beginSection();
         target.DoDamage(damage, this.Context.Caster);
+        LogicFrameDiagOpt.endSection('HitTarget.DoDamage', _tDmg);
       }
     }
     if (!this.Define.BuffIsFirstPerson || (this.Define.BuffIsFirstPerson && this.Hit == 1)) {
+      // [PERF Pkg-J] First buff application of the match likely warms
+      // the EffectManager / BuffManager systems.
+      const _tBuff = LogicFrameDiagOpt.beginSection();
       this.AddBuff(TriggerType.SkillHit, target);
+      LogicFrameDiagOpt.endSection('HitTarget.AddBuff', _tBuff);
     }
 
     //播放受击特效
     let hitEffect = this.Define.HitEffect;
      console.log("Skill.PlayEffect.Effectype: ", EffectType.Hit, "===hiteffect===", hitEffect, "===target===", target, "this.Define.HitEffectFistPerson = ", this.Define.HitEffectFirstPerson, "this.mFirstBulletHit = ", this.mFirstBulletHit);
      if(isPlayOneParticle) {
+      // [PERF Pkg-J] First VFX spawn of the match likely loads a prefab
+      // + compiles shaders + warms a particle pool. Strong candidate
+      // for the f390 one-shot cost.
+      const _tFx = LogicFrameDiagOpt.beginSection();
       this.Owner.PlayEffect(EffectType.Hit, hitEffect, target, undefined, this.Define.HitHeightScale, undefined, !this.Define.isNoUseGlobalEffect);
+      LogicFrameDiagOpt.endSection('HitTarget.PlayEffect', _tFx);
      } else if (isPlayOneParticle == undefined) {
-      if (hitEffect && this.Owner.user && this.Owner.user.id == User.Instance.user.id && isPlayHitEffect && (!this.Define.HitEffectFirstPerson || this.mFirstBulletHit)) { // Added by kky1106     
+      if (hitEffect && this.Owner.user && this.Owner.user.id == User.Instance.user.id && isPlayHitEffect && (!this.Define.HitEffectFirstPerson || this.mFirstBulletHit)) { // Added by kky1106
+        const _tFx = LogicFrameDiagOpt.beginSection();
         this.Owner.PlayEffect(EffectType.Hit, hitEffect, target, undefined, this.Define.HitHeightScale, undefined, !this.Define.isNoUseGlobalEffect);
+        LogicFrameDiagOpt.endSection('HitTarget.PlayEffect', _tFx);
       } else if( isPlayOneParticle == false) {
+        LogicFrameDiagOpt.endSection('HitTarget', _tAll);
         return;
       }
      }
-    
+
+    LogicFrameDiagOpt.endSection('HitTarget', _tAll);
   }
 
 

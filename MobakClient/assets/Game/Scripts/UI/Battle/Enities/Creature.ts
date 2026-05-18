@@ -3,6 +3,7 @@ import { Node, Vec3, lerp, AnimationComponent, animation, director, Material, Sk
 import { LogicRenderConvert } from "../Utils/LogicRenderConvert";
 import { setWorldPositionIfChanged, setWorldPositionVec3IfChanged } from "../Utils/TransformOpt";
 import { DesyncDetector } from "../Utils/DesyncDetector";
+import { LogicFrameDiagOpt } from "../Utils/LogicFrameDiagOpt";
 import { MathUtil } from "../../../Utils/MathUtil";
 import { NetConfig } from "../../../Network/NetConfig";
 import { UIHpBar } from "../UIHpBar";
@@ -637,6 +638,9 @@ export class Creature implements IStateRollback {
     if (this.IsDeath) {  //已经死亡
       return;
     }
+    // [PERF Pkg-J] Wrap whole DoDamage so the f390 sub-cost can be split
+    // between the damage-arithmetic path and the popup-text path.
+    const _tDD = LogicFrameDiagOpt.beginSection();
 
     this.BattleState = BattleState.InBattle;
     this.noInBattleFrame = BattleData.executeFrameId + BattleGlobal.noInBattleFrameCount;
@@ -669,7 +673,12 @@ export class Creature implements IStateRollback {
     this.AttackerMgr.AddAttacker(caster, damage.Damage, damage.WillDead);
 
     if (damage.WillDead) {   //当前角色死亡
+      // [PERF Pkg-J] First death of the match typically loads the death
+      // animation + drops + the death-replace prefab — strong candidate
+      // for a one-shot warmup spike.
+      const _tDeath = LogicFrameDiagOpt.beginSection();
       this.DoDeath(caster);
+      LogicFrameDiagOpt.endSection('DoDamage.DoDeath', _tDeath);
     }
 
     if (caster.creatureType == CreatureType.Character) {  //攻击者是英雄
@@ -677,7 +686,11 @@ export class Creature implements IStateRollback {
         caster.aggro++;
       }
       if (caster.user && caster.user.id == User.Instance.user.id && !damage.isStealth && isShowDamageText) { //攻击者是当前用户并且目标没隐身则进行伤害飘字
+        // [PERF Pkg-J] Damage-number popup. First spawn warms the popup
+        // node pool + font texture; later spawns reuse from pool.
+        const _tPop = LogicFrameDiagOpt.beginSection();
         UIWorldElementManager.Instance.ShowPopupText(PopupType.Damage, this, Math.floor(-damage.Damage) + '', damage.Crit, undefined, undefined, damage.damageType);
+        LogicFrameDiagOpt.endSection('DoDamage.ShowPopupText.Damage', _tPop);
       }
     }
     if (this.creatureType == CreatureType.Character) {
@@ -686,7 +699,9 @@ export class Creature implements IStateRollback {
         this.EffectMgr.RemoveEffect(BuffEffect.HuiCheng);
       }
       if (this.user && this.user.id == User.Instance.user.id) {  //自己受到伤害飘字
+        const _tPop = LogicFrameDiagOpt.beginSection();
         UIWorldElementManager.Instance.ShowPopupText(PopupType.Hit, this, Math.floor(-damage.Damage) + '', damage.Crit, undefined, caster);
+        LogicFrameDiagOpt.endSection('DoDamage.ShowPopupText.Hit', _tPop);
       }
     }
 
@@ -698,6 +713,7 @@ export class Creature implements IStateRollback {
         BattleGlobal.myShuiJinSoundFrame = BattleData.executeFrameId + BattleGlobal.myShuiJinSoundTipsJgFrame;
       }
     }
+    LogicFrameDiagOpt.endSection('DoDamage', _tDD);
   }
 
   /**
