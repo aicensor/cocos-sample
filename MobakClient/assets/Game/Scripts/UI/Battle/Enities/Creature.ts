@@ -78,6 +78,46 @@ import { Collider } from "./Collider";
 
 export class Creature implements IStateRollback {
 
+  /**
+   * [PERF Pkg-L] Off-screen animation freeze.
+   *
+   * Cocos Creator's render pipeline auto-frustum-culls off-screen
+   * meshes (no GPU draw cost), but Cocos's `AnimationController` still
+   * runs its per-frame state-machine evaluation, curve sampling, slerp,
+   * matrix compose, and `setRTS` -> `invalidateChildren` cascade on
+   * every creature regardless of camera visibility. In the profile
+   * that chain (sampleInput + evaluate + slerp + fromSRT + multiply +
+   * transformMat4) was ~3% of total CPU steadily, plus a per-frame
+   * contribution to the high-creature-count heavy frames we're now
+   * chasing (f3217 @ 85 creatures = 93 ms, ~43 ms of which is
+   * un-instrumented per-creature work).
+   *
+   * When this flag is true, Creature.update() reads the visibility
+   * flag already computed by UIWorldElement for the creature's HP bar
+   * (same viewport-cull check Pkg-B/C established) and toggles
+   * animationController.enabled accordingly. Skinned-mesh bone
+   * evaluation halts for off-screen creatures; on-screen pan-back
+   * resumes from the paused pose.
+   *
+   * Determinism: animationController.enabled is purely render-side --
+   * lockstep game state (creature.attributes, RNG, frame counter) is
+   * not touched. Two clients pointing different cameras at the same
+   * scene see the same game state but render different subsets.
+   *
+   * Visual side-effect: if a creature dies while off-screen and the
+   * player pans back, the death animation may snap rather than play
+   * smoothly from frame 0. Acceptable trade-off; refine if reported.
+   */
+  public static readonly FREEZE_OFFSCREEN_ANIM: boolean = true;
+
+  /**
+   * [PERF Pkg-L] Cached last-toggle state for the freeze logic.
+   * Avoids redundant `animationController.enabled = ...` writes when
+   * visibility hasn't changed. Reduces per-frame overhead to just
+   * the read + compare.
+   */
+  private _lastAnimEnabled: boolean = true;
+
   public entityId: number;  //实体id
   public characterDefine: CharacterDefine;  //角色配置
   // [PERF] Cached logic-unit geometry. Populated once in the constructor
@@ -610,6 +650,23 @@ export class Creature implements IStateRollback {
     this.SkillMgr.update();
     this.updateIndex++;
     if(this.updateIndex > 1000)this.updateIndex = 0;
+
+    // [PERF Pkg-L] Off-screen animation freeze. Toggle
+    // animationController.enabled based on the visibility flag
+    // computed by UIWorldElement for this creature's HP bar in the
+    // previous render frame's lateUpdate. One-frame staleness is
+    // harmless for freeze decisions (an extra frame of animation
+    // isn't visible). Guarded:
+    //   - flag-gated for easy A/B rollback,
+    //   - skip if components aren't yet wired (early frames after spawn),
+    //   - cache last value to avoid writing the same enabled state.
+    if (Creature.FREEZE_OFFSCREEN_ANIM && this.animationController && this.hpBarNode) {
+      const wantEnabled = this.hpBarNode.active;
+      if (this._lastAnimEnabled !== wantEnabled) {
+        this.animationController.enabled = wantEnabled;
+        this._lastAnimEnabled = wantEnabled;
+      }
+    }
   }
 
   public CastSkill(context: BattleContext, skill: Skill, _subsequentIndex?: number) {
@@ -720,23 +777,41 @@ export class Creature implements IStateRollback {
    * 逻辑更新 AAAAA AAA AAAAA AA
    */
   public LogicUpdate(frameId: number) {
+    // [PERF Pkg-L] Wrap whole Creature.LogicUpdate to confirm how much
+    // of the residual high-creature-count heavy frames lives in
+    // per-creature work vs other OnHandlerFrame body.
+    const _tCLU = LogicFrameDiagOpt.beginSection();
+
     if(frameId == BattleGlobal.start_game_character_addAi_frame && this.creatureType == CreatureType.Character && BattleGlobal.playingMethod == Constant.PlayingMethod.ThreeVsThree){  //开局角色加自动ai
       if(frameId - this.newExistOptFrameId > BattleGlobal.start_game_character_addAi_frame){
         this.EffectMgr.AddEffect(BuffEffect.ZiDong);
       }
     }
+    // [PERF Pkg-L] Time each of the four per-creature sub-managers so
+    // we can see which one drives the ~30-40 ms of unaccounted-for work
+    // on high-creature-count frames (f3217 etc).
+    const _tEM = LogicFrameDiagOpt.beginSection();
     this.EffectMgr.LogicUpdate(frameId); //AA
+    LogicFrameDiagOpt.endSection('Creature.LogicUpdate.EffectMgr', _tEM);
+
+    const _tSM = LogicFrameDiagOpt.beginSection();
     this.SkillMgr.LogicUpdate(frameId);  //AA
+    LogicFrameDiagOpt.endSection('Creature.LogicUpdate.SkillMgr', _tSM);
+
+    const _tBM = LogicFrameDiagOpt.beginSection();
     this.BuffMgr.LogicUpdate();          //AAAA
+    LogicFrameDiagOpt.endSection('Creature.LogicUpdate.BuffMgr', _tBM);
 
     // this.AiMgr.LogicUpdate();
+    const _tAI = LogicFrameDiagOpt.beginSection();
     if (!Constant.IsTestHeroMode) {
       this.AI.LogicUpdate(frameId);
     } else {
       if (UITestHero.Instance.isAiLogicUpdateOn) {
         this.AI.LogicUpdate(frameId);
-      } 
+      }
     }
+    LogicFrameDiagOpt.endSection('Creature.LogicUpdate.AI', _tAI);
 
     if(this.aiHeroSkillMoveTarget){
       // console.log("===aiHeroSkillMoveTarget===" + frameId); //AAA AAA
@@ -754,6 +829,7 @@ export class Creature implements IStateRollback {
     if (frameId == this.noInBattleFrame) {  //失去战斗状态
       this.BattleState = BattleState.Idle;
     }
+    LogicFrameDiagOpt.endSection('Creature.LogicUpdate', _tCLU);
   }
 
   /**
