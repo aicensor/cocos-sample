@@ -54,30 +54,39 @@ export class LogicFrameDiagOpt {
 
   /**
    * Frames whose total OnHandlerFrame cost exceeds this threshold (ms)
-   * are flagged "heavy" and logged. 20ms is the 60Hz frame budget — a
-   * single logic frame eating more than that drops at least one render
-   * frame, so it's the right threshold for "visibly bad".
+   * are flagged "heavy" and logged.
+   *
+   * 80ms is the 60Hz frame budget scaled by 4× for DevTools 4×-throttle
+   * captures: 20ms unthrottled ≈ 80ms throttled. Drop back to 20 for
+   * native-PC profiling runs.
    */
-  public static readonly HEAVY_THRESHOLD_MS: number = 20;
+  public static readonly HEAVY_THRESHOLD_MS: number = 80;
 
   /**
    * When true, each heavy frame is logged immediately as a console.warn.
-   * Useful during live testing on device. Turn off for quiet runs that
-   * only print periodic summaries.
+   * OFF for throttled long-capture runs — every console.warn is itself
+   * ~0.1-0.5 ms under throttle, so logging hundreds of heavies adds
+   * measurable perturbation to the data we're trying to record. Flip
+   * back to true for live ad-hoc debugging on native PC.
    */
-  public static readonly LOG_EACH_HEAVY: boolean = true;
+  public static readonly LOG_EACH_HEAVY: boolean = false;
 
   /**
    * Interval (ms) between periodic summary logs. 0 disables periodic
-   * logging. Useful to spot creeping regressions (slowly rising avg).
+   * logging. OFF for throttled capture runs (same reasoning as
+   * LOG_EACH_HEAVY — every log perturbs the run); the auto-saved JSON
+   * snapshot contains the same data and more.
    */
-  public static readonly LOG_PERIODIC_SUMMARY_MS: number = 5000;
+  public static readonly LOG_PERIODIC_SUMMARY_MS: number = 0;
 
   /**
    * How many recent heavy frames to keep in the in-memory ring buffer
-   * for `dumpRing()`. Each entry is ~80 bytes so 100 entries = ~8 KB.
+   * for `dumpRing()`. Sized for the worst-case 10-minute throttled run:
+   * ~20000 logic frames at 4× throttle can easily produce ~1000 heavies
+   * at HEAVY_THRESHOLD_MS=80 in busy fights. Each entry is ~80 bytes
+   * so 1000 entries = ~80 KB — still small.
    */
-  public static readonly RING_SIZE: number = 100;
+  public static readonly RING_SIZE: number = 1000;
 
   /**
    * When true, automatically triggers a browser download of the full
@@ -95,10 +104,13 @@ export class LogicFrameDiagOpt {
    * Set > 0 to protect against match crashes / app kills before the
    * battle-end save runs. 0 disables.
    *
-   * Example: 60000 = save once a minute. Each save is a separate file.
-   * Recommended: leave OFF unless you've seen the battle-end save miss.
+   * ON (60s) for long throttled capture runs — a 10-minute throttled
+   * session is enough wall-clock time that a tab crash mid-run is a
+   * real concern, and we don't want to lose 9 minutes of data. Each
+   * save is a separate timestamped file in Downloads. Flip back to 0
+   * for short ad-hoc runs where only the battle-end save matters.
    */
-  public static readonly AUTO_SAVE_INTERVAL_MS: number = 0;
+  public static readonly AUTO_SAVE_INTERVAL_MS: number = 60000;
 
   // ---------- per-frame state ----------
   private static _inFrame = false;
@@ -129,8 +141,12 @@ export class LogicFrameDiagOpt {
   // ---------- frame-time histogram (full distribution, cheap to maintain) ----------
   // Bucket upper bounds in ms (inclusive). Index N = "frames with elapsed <= BUCKETS[N]".
   // Last entry catches everything above.
+  //
+  // Extended past 128 ms to keep the high tail resolvable under 4×
+  // throttle, where catastrophic hitches can land in the 200-500 ms
+  // range. Buckets are doubling-style so log-scale plots come out tidy.
   private static readonly _BUCKET_UB: ReadonlyArray<number> = [
-    1, 2, 4, 8, 16, 32, 64, 128, Infinity,
+    1, 2, 4, 8, 16, 32, 64, 128, 256, 512, Infinity,
   ];
   private static readonly _BUCKET_LABELS: ReadonlyArray<string> = [
     "<=1ms",
@@ -141,9 +157,11 @@ export class LogicFrameDiagOpt {
     "16-32ms",
     "32-64ms",
     "64-128ms",
-    ">128ms",
+    "128-256ms",
+    "256-512ms",
+    ">512ms",
   ];
-  private static _histogram: number[] = new Array(9).fill(0);
+  private static _histogram: number[] = new Array(11).fill(0);
 
   // ---------- heavy-frame ring buffer ----------
   private static _ring: Array<HeavyFrameRecord> = [];
@@ -452,7 +470,7 @@ export class LogicFrameDiagOpt {
     this._cumHits = 0;
     this._cumSpawns = 0;
     this._cumDeaths = 0;
-    this._histogram = new Array(9).fill(0);
+    this._histogram = new Array(LogicFrameDiagOpt._BUCKET_UB.length).fill(0);
     this._ring.length = 0;
   }
 
