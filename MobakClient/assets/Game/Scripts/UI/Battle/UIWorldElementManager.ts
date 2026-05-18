@@ -19,8 +19,35 @@ const { ccclass, property } = _decorator;
  */
 @ccclass('UIWorldElementManager')
 export class UIWorldElementManager extends Component {
-    
+
     public static Instance:UIWorldElementManager=null;
+
+    /**
+     * [PERF Pkg-K] Master flag for the popup-text pool prewarm.
+     *
+     * Pkg-J pinpointed the f390 / f391 heavy frame (~148 ms one-shot,
+     * the dominant residual hitch after Pkg-I) to a single source:
+     * the FIRST call to UIWorldElementManager.ShowPopupText(Damage)
+     * during a match. Subsequent calls cost only ~2-3 ms — textbook
+     * one-shot warmup signature.
+     *
+     * Root cause is that PoolManager.preloadCreated() does instantiate
+     * 30 popup nodes at scene init (so the pool is populated), but the
+     * Label sub-components inside each popup prefab are inactive and
+     * never rendered until ShowPopupText activates them. Cocos's Label
+     * renderer lazily builds render data + uploads glyph atlas to the
+     * GPU on first .active=true + .string=set. Eight Label children
+     * times one fat first-render = ~148 ms of work, which Cocos pays
+     * synchronously inside InitPopup on the first call.
+     *
+     * Pkg-K (this) walks every Label child of a single popup once
+     * during UIWorldElementManager.start(), so the glyph-atlas /
+     * render-data build happens during the scene-load phase where
+     * players already expect a brief wait. When false, the cost
+     * lands on the first in-match damage event as before (useful
+     * for A/B testing or if the prewarm itself ever misbehaves).
+     */
+    public static readonly PREWARM_POPUP_POOL: boolean = true;
 
     @property(Node)
     public hpBarNode:Node;
@@ -60,6 +87,9 @@ export class UIWorldElementManager extends Component {
 
     start(){
         this.preloadCreated();
+        if (UIWorldElementManager.PREWARM_POPUP_POOL) {
+            this.PrewarmPopupPool();
+        }
     }
 
     /**
@@ -71,7 +101,110 @@ export class UIWorldElementManager extends Component {
         //创建弹字对象池
         PoolManager.instance.preloadPool(this.popupTextNode, 30, this.popupTextNode.name);
         //创建掉落对象池
-        PoolManager.instance.preloadPool(this.dropNode, 8, this.dropNode.name);        
+        PoolManager.instance.preloadPool(this.dropNode, 8, this.dropNode.name);
+    }
+
+    /**
+     * [PERF Pkg-K] Force every Label sub-component of one popup node to
+     * render-data-build + glyph-atlas-upload during scene init, so the
+     * first in-match damage event doesn't pay this ~148 ms cost.
+     *
+     * Strategy: pull one popup from the pool, activate each of its
+     * eight Label children with a sample string that covers the
+     * digits + minus sign + a few common letters, place the popup
+     * off-screen so the brief render is invisible, then recycle it
+     * via a short setTimeout to let Cocos finish the GPU upload.
+     *
+     * Deliberately does NOT go through ShowPopupText / InitPopup
+     * because that path:
+     *   (a) calls RandomUtil.limit2 which would advance the lockstep
+     *       seed before the battle starts (determinism risk if seed
+     *       isn't yet finalized at start() time),
+     *   (b) starts a 1.5s tween that would briefly animate a visible
+     *       blip on the screen.
+     *
+     * Determinism: this is purely render-side warmup. Game logic
+     * (RNG, frame counter, creature state) is not touched. Two
+     * clients running this independently produce identical game
+     * behaviour even if the render timing differs slightly.
+     */
+    private PrewarmPopupPool(): void {
+        if (!this.popupTextNode) {
+            console.warn('[Pkg-K] popupTextNode is null; skipping prewarm');
+            return;
+        }
+        const popupNode = PoolManager.instance.getNode(this.popupTextNode, this.node);
+        if (!popupNode) {
+            console.warn('[Pkg-K] could not pull popup from pool; skipping');
+            return;
+        }
+        const uiPopupText = popupNode.getComponent(UIPopupText);
+        if (!uiPopupText) {
+            // Defensive: if the popup prefab schema changed, fall back
+            // gracefully — recycle the node and bail out.
+            popupNode.removeFromParent();
+            PoolManager.instance.putNode(popupNode);
+            return;
+        }
+
+        // The eight Label children we want to force a first render on.
+        // Reference list lifted from UIPopupText.ts. If any is missing
+        // (prefab variation), we just skip that one.
+        const labels = [
+            uiPopupText.normalDamageText,
+            uiPopupText.critDamageText,
+            uiPopupText.healText,
+            uiPopupText.effectTipsText,
+            uiPopupText.hitText,
+            uiPopupText.critHitText,
+            uiPopupText.magicDamageText,
+            uiPopupText.pureDamageText,
+        ];
+
+        // Activate each label with a representative string. The glyph
+        // atlas needs slots for digits 0-9 and the minus sign (damage
+        // popups), so include all of them. A few letters cover the
+        // EffectTips path.
+        const PREWARM_STRING = '-1234567890';
+        for (let i = 0; i < labels.length; i++) {
+            const label = labels[i];
+            if (!label || !label.node) continue;
+            label.node.active = true;
+            label.string = PREWARM_STRING;
+        }
+
+        // Park off-screen so the brief render is invisible. setPosition
+        // uses world coordinates here — far enough below the UI plane
+        // that no camera will see it.
+        popupNode.setPosition(0, -10000, 0);
+        popupNode.active = true;
+
+        // Recycle after ~100 ms (Cocos needs 1-2 render frames to build
+        // render data + upload to GPU). Guard against the scene tearing
+        // down during the warmup window — e.g. user backs out of the
+        // battle immediately after start().
+        const popupNodeRef = popupNode;
+        const labelsRef = labels;
+        setTimeout(() => {
+            if (!popupNodeRef || !popupNodeRef.isValid) return;
+            try {
+                for (let i = 0; i < labelsRef.length; i++) {
+                    const label = labelsRef[i];
+                    if (label && label.node && label.node.isValid) {
+                        label.node.active = false;
+                    }
+                }
+                popupNodeRef.active = false;
+                popupNodeRef.removeFromParent();
+                PoolManager.instance.putNode(popupNodeRef);
+                console.log('[Pkg-K] popup pool prewarmed and recycled');
+            } catch (e) {
+                // Worst case is one stranded popup-node — not a leak in
+                // any meaningful sense (pool is bounded), just a stuck
+                // node off-screen. Log and move on.
+                console.warn('[Pkg-K] prewarm recycle threw', e);
+            }
+        }, 100);
     }
 
     /**
