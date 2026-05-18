@@ -7,6 +7,7 @@ import { LogUtil } from '../../../Log/LogUtil';
 import { User } from '../../../Models/User';
 import { DataManager } from '../../../Managers/DataManager';
 import { CreatureManager } from './../Managers/CreatureManager';
+import { CullDiagOverlay } from "../Utils/CullDiagOverlay";
 import { TeamType2 } from './../enums/TeamType2';
 import { MathUtil } from '../../../Utils/MathUtil';
 import { _decorator, instantiate, Node, Component, Vec3, AnimationComponent, Prefab, UITransform, game, director, CameraComponent, Material, Texture2D, sys, Camera, Vec2, Game } from 'cc';
@@ -1053,6 +1054,32 @@ export class BattleManager extends Component {
     let uiWorldElementManager = UIWorldElementManager.Instance;
     if (uiWorldElementManager) {
       uiWorldElementManager.updateRendering();
+    }
+
+    // [PERF Pkg-L diag] Real-time on-screen overlay showing how many
+    // creatures Pkg-L is currently animating vs freezing. Useful for
+    // verifying the cull is firing (counts shift as camera pans) AND
+    // for diagnosing the "visible creatures freezing" bug — if the
+    // overlay reports e.g. "culled=12" while 12 visible creatures are
+    // standing still on screen, the cull predicate is wrong. Update
+    // throttled to 10 Hz inside the overlay class so cost is trivial.
+    if (CullDiagOverlay.ENABLED) {
+      const list = CreatureManager.Instance.orderedCreatureList;
+      let rendered = 0;
+      let culled = 0;
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (!c) continue;
+        // animationController may be null on creature types without
+        // skinned animation (turrets, crystals); count them as
+        // rendered since the cull doesn't apply to them.
+        if (c.animationController && !c.animationController.enabled) {
+          culled++;
+        } else {
+          rendered++;
+        }
+      }
+      CullDiagOverlay.report(rendered, culled, rendered + culled);
     }
   }
 
