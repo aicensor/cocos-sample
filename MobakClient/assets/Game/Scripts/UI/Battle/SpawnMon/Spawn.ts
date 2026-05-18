@@ -120,7 +120,12 @@ export class Spawn extends Component implements IStateRollback{
      */
     private OnSpawnInit(){
       if(!this.isSpawnPeriod){ //非周期刷怪
-        this.RefreshMon();
+        // [PERF Pkg-I] Was: this.RefreshMon() — fired synchronously here
+        // for every non-periodic spawn at battle start, all on the same
+        // OnHandlerFrame (Pkg-H captured 14 of these as one 342 ms hitch
+        // at frame 20 under 4× throttle). Now queue and let
+        // SpawnMonManager drain at MAX_SPAWNS_PER_FRAME per frame.
+        SpawnMonManager.Instance.queueSpawn(this);
       }else{
         if(this.characterDefine.IsPool){  //对象池存储
           PoolManager.instance.preloadPool(this.node, 2, this.node.name);
@@ -215,13 +220,17 @@ export class Spawn extends Component implements IStateRollback{
          this.isStartRefreshMon = true;
          this.lastFrameId = frameId;
          this.lastWaveNum = 1;
-          this.RefreshMon();
+          // [PERF Pkg-I] Queue instead of immediate RefreshMon — bookkeeping
+          // above is intentionally still set immediately so the periodic
+          // branch below doesn't re-fire this spawn next frame.
+          SpawnMonManager.Instance.queueSpawn(this);
        } else if(this.isStartRefreshMon){  //周期刷怪
-         let currentFrame = this.lastFrameId + MathUtil.secondToFrame(this.spawnPeriod);  
+         let currentFrame = this.lastFrameId + MathUtil.secondToFrame(this.spawnPeriod);
          if(currentFrame == frameId){
             this.lastFrameId = frameId;
             this.lastWaveNum++;
-             this.RefreshMon();
+             // [PERF Pkg-I] Same — queue not direct call.
+             SpawnMonManager.Instance.queueSpawn(this);
          }
        }
     }
