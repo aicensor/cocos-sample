@@ -56,11 +56,21 @@ export class LogicFrameDiagOpt {
    * Frames whose total OnHandlerFrame cost exceeds this threshold (ms)
    * are flagged "heavy" and logged.
    *
-   * 80ms is the 60Hz frame budget scaled by 4× for DevTools 4×-throttle
-   * captures: 20ms unthrottled ≈ 80ms throttled. Drop back to 20 for
-   * native-PC profiling runs.
+   * Tightened to 50 ms for the next throttled run. Rationale:
+   *   - 50 ms at 4× throttle ≈ 12.5 ms unthrottled
+   *   - That's under the 16.7 ms 60Hz frame budget on a real low-end
+   *     device, but it's the level where DevTools' "long task" report
+   *     starts flagging frames as jittery
+   *   - The previous 7-min run at threshold=80 captured 0 heavies on
+   *     both tabs but the histogram showed ~14 frames per tab in the
+   *     32-64 ms band; tightening to 50 will surface those as exact
+   *     heavyFrames records (with section context) instead of
+   *     histogram-bucket estimates
+   *
+   * Drop back to 20 for native-PC profiling, 80 for relaxed 4×
+   * throttled capture, or 50 for strict 4× throttled capture.
    */
-  public static readonly HEAVY_THRESHOLD_MS: number = 80;
+  public static readonly HEAVY_THRESHOLD_MS: number = 50;
 
   /**
    * When true, each heavy frame is logged immediately as a console.warn.
