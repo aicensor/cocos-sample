@@ -18,6 +18,7 @@ import { CreatureRecord } from "../StateRecord/Enities/CreatureRecord";
 import { SpawnMonManager } from "../SpawnMon/SpawnMonManager";
 import { DeseTypeConve } from "../Utils/DeseTypeConve";
 import { HashMap } from "../../../../../Scripts/Utils/HashMap";
+import { LogicFrameDiagOpt } from "../Utils/LogicFrameDiagOpt";
 import { BattleGlobal } from "../Utils/BattleGlobal";
 
 /**
@@ -167,6 +168,8 @@ export class CreatureManager implements IStateRollback{
      * @param idx 唯一标识id
      */
     public AddCreature(node, creature:Creature, idx:number=undefined){
+        // [PERF Pkg-H] Tag this frame as having a spawn event for diagnostics.
+        LogicFrameDiagOpt.noteSpawn();
         if(idx){
             if(idx > this.idx){
                 this.idx=idx;
@@ -201,6 +204,8 @@ export class CreatureManager implements IStateRollback{
      * @param entityId 实体id
      */
     public RemoveCreature(entityId:number){
+        // [PERF Pkg-H] Tag this frame as having a death event for diagnostics.
+        LogicFrameDiagOpt.noteDeath();
         this.creatureMap.remove(entityId);
         // [PERF/DETERMINISM] Drop from the ordered list as well. Linear
         // scan is fine — RemoveCreature is rare (death/despawn) and the

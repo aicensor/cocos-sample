@@ -68,6 +68,7 @@ import { LoadingManager } from '../../../LoadingManager';
 import proto from '../../../../Proto/proto.js';
 import { RenderScaleOpt } from '../Utils/RenderScaleOpt';
 import { ChasingBudgetOpt } from '../Utils/ChasingBudgetOpt';
+import { LogicFrameDiagOpt } from '../Utils/LogicFrameDiagOpt';
 
 
 @ccclass('BattleManager')
@@ -657,6 +658,15 @@ export class BattleManager extends Component {
     // console.log('prediction test : handler frame time duration : ', Date.now() - this.lastHandlerFrameTime);
     this.lastHandlerFrameTime = Date.now();
     let frameId = BattleData.handleFrameId + 1;
+    // [PERF Pkg-H] Start logic-frame diagnostics. No-op when disabled.
+    // The try/finally below guarantees frameEnd() runs on every return
+    // path (early exits AND the success path) so timing pairs always
+    // balance and the ring buffer never gets a half-started frame.
+    LogicFrameDiagOpt.frameStart(
+      frameId,
+      CreatureManager.Instance.orderedCreatureList.length
+    );
+    try {
     // if(frameId % 50 == 0){
     //   //console.log('OnHandlerFrame frameId='+frameId)
     // }
@@ -784,6 +794,11 @@ export class BattleManager extends Component {
     BattleData.handleFrameId = frameId;   //更新已经同步的帧
     BattleData.clientPredictionFrameHandles.remove(frameId);  //移除预测帧
     return HandlerFrameResult.Success;
+    } finally {
+      // [PERF Pkg-H] Close out the diagnostic timing for this frame on
+      // every return path (success OR any early exit).
+      LogicFrameDiagOpt.frameEnd();
+    }
   }
 
   private creatureWorldPosition: Vec3 = new Vec3();

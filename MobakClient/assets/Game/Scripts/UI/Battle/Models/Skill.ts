@@ -40,6 +40,7 @@ import { EffectController } from "../Effects/EffectController";
 import { HashMap } from "../../../Utils/HashMap";
 import { SkillStackRechargeCondition } from "../enums/SkillStackRechargeCondition";
 import { DeseTypeConve } from "../Utils/DeseTypeConve";
+import { LogicFrameDiagOpt } from "../Utils/LogicFrameDiagOpt";
 /**
  * 技能
  */
@@ -343,6 +344,9 @@ export class Skill implements IStateRollback {
     let result = this.CanCast(context);
 
     if (result == SkillResult.Ok) {
+      // [PERF Pkg-H] Count actual casts (not CanCast polls). No-op when
+      // diagnostics disabled.
+      LogicFrameDiagOpt.noteSkillCast();
       if (this.stackAddedSkillID) {
         let stackAddedSkill = this.Owner.SkillMgr.GetSkillById(this.stackAddedSkillID);
         if (stackAddedSkill.skillLv != 0) {
@@ -1362,6 +1366,9 @@ export class Skill implements IStateRollback {
    */
 
   private HitTarget(target: Creature, peopleNum: number = 1, isPlayOneParticle?: any, onlyEffectNoDamage : boolean = false) {
+    // [PERF Pkg-H] Count individual damage/hit applications. No-op when
+    // diagnostics disabled.
+    LogicFrameDiagOpt.noteDamageEvent();
     console.log("Skill.HitTarget(): target = ", target, "perpleNum = ", peopleNum);
     if (!target) {
       return;
