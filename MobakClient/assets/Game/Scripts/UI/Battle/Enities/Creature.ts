@@ -108,7 +108,7 @@ export class Creature implements IStateRollback {
    * player pans back, the death animation may snap rather than play
    * smoothly from frame 0. Acceptable trade-off; refine if reported.
    */
-  public static readonly FREEZE_OFFSCREEN_ANIM: boolean = true;
+  public static readonly FREEZE_OFFSCREEN_ANIM: boolean = false;
 
   /**
    * [PERF Pkg-L] Cached last-toggle state for the freeze logic.

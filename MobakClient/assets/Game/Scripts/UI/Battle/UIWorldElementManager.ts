@@ -47,7 +47,7 @@ export class UIWorldElementManager extends Component {
      * lands on the first in-match damage event as before (useful
      * for A/B testing or if the prewarm itself ever misbehaves).
      */
-    public static readonly PREWARM_POPUP_POOL: boolean = true;
+    public static readonly PREWARM_POPUP_POOL: boolean = false;
 
     @property(Node)
     public hpBarNode:Node;
