@@ -618,6 +618,11 @@ export class Skill implements IStateRollback {
   }
 
   public LogicUpdate(frameId: number) {
+    // [PERF Pkg-M] Wrap entire Skill.LogicUpdate to find which specific
+    // skill cost 67 ms in one tick at f3391 (the residual heavy in the
+    // strict-threshold run). The section data + the heavy-skill console
+    // log together pinpoint the skillId + status branch.
+    const _tSLU = LogicFrameDiagOpt.beginSection();
     this.actionTime -= NetConfig.frameTime;
     this.frameId = frameId;
 
@@ -625,24 +630,54 @@ export class Skill implements IStateRollback {
 
     if (this.Status == SkillStatus.Casting)     //前摇状态
     {
+      // [PERF Pkg-M] Time each dispatch branch separately so we can see
+      // whether the 67 ms outlier is in casting, running, or stack work.
+      const _tC = LogicFrameDiagOpt.beginSection();
       this.UpdateCasting();
+      LogicFrameDiagOpt.endSection('Skill.UpdateCasting', _tC);
     }
-    else if (this.Status == SkillStatus.Running)  //执行中    
+    else if (this.Status == SkillStatus.Running)  //执行中
     {
+      const _tR = LogicFrameDiagOpt.beginSection();
       this.UpdateSkill();
       if (this.Define.Bullet && this.Define.ChildSkillIdOnAttack) { // if skill is BulletType, skillStatus can not be set to WaitingClickAttackBtn as skillStatus is running while bullet is flying
         this.UpdateAttackSkillLifeTime();
       }
+      LogicFrameDiagOpt.endSection('Skill.UpdateSkill', _tR);
     }
     else if (this.Status == SkillStatus.WaitingClickAttackBtn)   // state while lightningEffectNode in Normal attackBtn is active
     {
       this.UpdateAttackSkillLifeTime();
-    } 
-    else 
+    }
+    else
     {
       // this.UpdateCD();
       if (this.stackCount) {
+        const _tS = LogicFrameDiagOpt.beginSection();
         this.UpdateStack();
+        LogicFrameDiagOpt.endSection('Skill.UpdateStack', _tS);
+      }
+    }
+    LogicFrameDiagOpt.endSection('Skill.LogicUpdate', _tSLU);
+
+    // [PERF Pkg-M] Heavy-skill identification log. The section-timing
+    // pipeline above tells us "Skill.LogicUpdate max was 67 ms at frame N",
+    // but not WHICH skill it was. Log the specific skillId + status when
+    // a single tick exceeds 30 ms — well above the steady-state ~0.06 ms
+    // so this fires only for outliers. Bounded by LogicFrameDiagOpt
+    // master flag so it's a no-op when diagnostics disabled.
+    //
+    // Reading the output: `[Pkg-M] heavy skill: id=42 status=Running f=3391 ms=67.4`
+    // tells us skill 42's UpdateSkill branch cost 67.4 ms at frame 3391.
+    if (LogicFrameDiagOpt.ENABLED && _tSLU > 0) {
+      const ms = (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now()) - _tSLU;
+      if (ms > 30) {
+        console.warn(
+          "[Pkg-M] heavy skill: id=" + this.skillId +
+          " status=" + SkillStatus[this.Status] +
+          " f=" + frameId +
+          " ms=" + ms.toFixed(1)
+        );
       }
     }
   }
