@@ -50,7 +50,7 @@ export class LogicFrameDiagOpt {
    * MASTER FLAG — when false, all methods early-return. Bit-for-bit
    * identical to a build where Pkg-H was never compiled in.
    */
-  public static readonly ENABLED: boolean = true;
+  public static readonly ENABLED: boolean = false;
 
   /**
    * Frames whose total OnHandlerFrame cost exceeds this threshold (ms)

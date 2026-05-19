@@ -27,7 +27,7 @@ export class CullDiagOverlay {
      * (zero runtime cost — every public method early-returns on this
      * check).
      */
-    public static readonly ENABLED: boolean = true;
+    public static readonly ENABLED: boolean = false;
 
     /** How often the on-screen text is refreshed (ms). 10 Hz is more
      *  than enough for human perception. */
