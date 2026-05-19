@@ -71,52 +71,42 @@ export class AISoldier extends AIBase{
         if(this.owner.IsDeath){  //死亡
             return;
         }
-        let targetTeamType2 = this.owner.teamType2 == TeamType2.Blue ? TeamType2.Red : TeamType2.Blue;  //目标队伍类型
-
-        // [PERF Pkg-N Phase 1] Was: `for (entityId in creatureMap.data)` —
-        // iterates ALL creatures, every minion, every logic frame. With
-        // ~60 minions × ~85 creatures = ~5100 iterations/frame just for
-        // soldier target picking. CLAUDE.md also bans for-in on
-        // non-array objects for determinism.
-        //
-        // Now: spatial grid-backed query. Only checks creatures whose
-        // grid cells overlap the searchTargetRange circle. Same
-        // semantics — death/team/stealth filters preserved, existing
-        // target still "sticky" via priorityHitTarget — but with
-        // sub-millisecond cost per call instead of ~1 ms.
-        const radius = LogicRenderConvert.RenderToLogic_Value(this.searchTargetRange);
-        const enemies = CreatureManager.Instance.FindUnitsInRange(
-            this.owner.logicPosition.x, this.owner.logicPosition.z, radius,
-            -1,                              // unlimited count
-            this.owner.teamType2,             // FindUnitsInRange returns NON-my-team
-            true,                             // isDirOrder = distance-sorted
-            ShapeType.circle,
-            undefined, undefined, undefined,  // width/height/angle (rect query only)
-            true,                             // isHeroFirst
-            undefined,                        // buffType
-            this.target,                      // priorityHitTarget — keeps target sticky
-        );
-
+        let targetTeamType2 = this.owner.teamType2 == TeamType2.Blue ? TeamType2.Red : TeamType2.Blue;
         let minLogicDis: number;
         let targetCreature: Creature = null;
-        // Filter to OPPOSITE team only (FindUnitsInRange would also return
-        // Neutral team creatures; AISoldier should not target jungle).
-        for (let i = 0; i < enemies.length; i++) {
-            const c = enemies[i];
-            if (c.teamType2 == targetTeamType2) {
-                targetCreature = c;
-                minLogicDis = Math.floor(c.dir);   // c.dir set by FindUnitsInRange
-                break;
+        let inRangeSkill: Skill = null;
+
+        // [PERF Pkg-N Phase 1 v2] Was: for-in over creatureMap.data
+        // (determinism ban + per-AI overhead). Tried FindUnitsInRange
+        // first but its per-call overhead (576-cell grid iteration +
+        // sort + alloc) was net-slower than the original for 80 AIs
+        // doing tiny queries each frame. Reverted to a direct
+        // orderedCreatureList walk: kills the for-in determinism
+        // risk, same iteration count as original (~85 creatures),
+        // no per-call allocations.
+        const list = CreatureManager.Instance.orderedCreatureList;
+        const myX = this.owner.logicPosition.x;
+        const myZ = this.owner.logicPosition.z;
+        for (let i = 0; i < list.length; i++) {
+            const creature = list[i];
+            if (!creature.IsDeath && creature.teamType2 == targetTeamType2) {
+                if (creature.battleAttribute.StealthCount > 0) continue;
+                const logicDis = Math.floor(MathUtil.GetDistance(myX, myZ, creature.logicPosition.x, creature.logicPosition.z));
+                if (this.target && creature.entityId == this.target.entityId) {
+                    minLogicDis = logicDis;
+                    targetCreature = creature;
+                    break;
+                } else if (minLogicDis === undefined || logicDis < minLogicDis) {
+                    minLogicDis = logicDis;
+                    targetCreature = creature;
+                }
             }
         }
-
-        let inRangeSkill: Skill = null;
         if (targetCreature && minLogicDis !== undefined) {
             inRangeSkill = this.owner.SkillMgr.isExistCastRangeInSkill(this.context, minLogicDis, targetCreature);
         }
         this.targetLogicDis = minLogicDis;
-        if (targetCreature && minLogicDis !== undefined) {
-            // Already pre-filtered by searchTargetRange via grid query.
+        if (targetCreature && minLogicDis !== undefined && minLogicDis < LogicRenderConvert.RenderToLogic_Value(this.searchTargetRange)) {
             this.SetTarget(targetCreature, inRangeSkill);
             if (inRangeSkill) {
               this.aiState = Constant.AIState.fight;

@@ -108,25 +108,16 @@ export class AIFyt extends AIBase{
         let targetTeamType2 = this.owner.teamType2 == TeamType2.Blue ? TeamType2.Red : TeamType2.Blue;
         let inRangeSkill:Skill = null;
 
-        // [PERF Pkg-N Phase 1] Grid-backed query — was iterating ALL
-        // creatures, every tick, every tower. Now: only enemies inside
-        // the tower's cast range + small buffer. Class==Soldier filter
-        // applied client-side since FindUnitsInRange doesn't take a
-        // Class filter.
-        const radius = LogicRenderConvert.RenderToLogic_Value(this.castRange + 5);
-        const enemies = CreatureManager.Instance.FindUnitsInRange(
-            this.owner.logicPosition.x, this.owner.logicPosition.z, radius,
-            -1, this.owner.teamType2, true,
-            ShapeType.circle,
-            undefined, undefined, undefined,
-            true, undefined, this.target,
-        );
+        // [PERF Pkg-N Phase 1 v2] orderedCreatureList walk — see AISoldier.
+        const list = CreatureManager.Instance.orderedCreatureList;
+        const myX = this.owner.logicPosition.x;
+        const myZ = this.owner.logicPosition.z;
 
         let isEnemyBotInRange = false;
-        for (let i = 0; i < enemies.length; i++) {
-            const creature = enemies[i];
-            if (creature.teamType2 == targetTeamType2 && creature.characterDefine.Class == Constant.CharacterClass.Soldier) {
-                const logicDis = Math.floor(creature.dir);  // dir set by FindUnitsInRange
+        for (let i = 0; i < list.length; i++) {
+            const creature = list[i];
+            if (!creature.IsDeath && creature.teamType2 == targetTeamType2 && creature.characterDefine.Class == Constant.CharacterClass.Soldier) {
+                const logicDis = Math.floor(MathUtil.GetDistance(myX, myZ, creature.logicPosition.x, creature.logicPosition.z));
                 inRangeSkill = this.owner.SkillMgr.isExistCastRangeInSkill(this.context, logicDis, creature);
                 if (inRangeSkill) {
                     isEnemyBotInRange = true;
@@ -197,31 +188,28 @@ export class AIFyt extends AIBase{
             return;
         }
         let targetTeamType2 = this.owner.teamType2 == TeamType2.Blue ? TeamType2.Red : TeamType2.Blue;
-
-        // [PERF Pkg-N Phase 1] Grid-backed query within tower castRange.
-        // Original code iterated ALL creatures and let isExistCastRangeInSkill
-        // filter at the end; same behavior here, just with grid pre-filter.
-        const radius = LogicRenderConvert.RenderToLogic_Value(this.castRange + 5);
-        const enemies = CreatureManager.Instance.FindUnitsInRange(
-            this.owner.logicPosition.x, this.owner.logicPosition.z, radius,
-            -1, this.owner.teamType2, true,
-            ShapeType.circle,
-            undefined, undefined, undefined,
-            true, undefined, this.target,
-        );
-
         let minLogicDis: number;
         let targetCreature: Creature = null;
-        for (let i = 0; i < enemies.length; i++) {
-            const c = enemies[i];
-            if (c.teamType2 == targetTeamType2) {
-                targetCreature = c;
-                minLogicDis = Math.floor(c.dir);
-                break;
+        let inRangeSkill: Skill = null;
+
+        // [PERF Pkg-N Phase 1 v2] orderedCreatureList walk — see AISoldier.
+        const list = CreatureManager.Instance.orderedCreatureList;
+        const myX = this.owner.logicPosition.x;
+        const myZ = this.owner.logicPosition.z;
+        for (let i = 0; i < list.length; i++) {
+            const creature = list[i];
+            if (!creature.IsDeath && creature.teamType2 == targetTeamType2) {
+                const logicDis = Math.floor(MathUtil.GetDistance(myX, myZ, creature.logicPosition.x, creature.logicPosition.z));
+                if (this.target && creature.entityId == this.target.entityId) {
+                    minLogicDis = logicDis;
+                    targetCreature = creature;
+                    break;
+                } else if (minLogicDis === undefined || logicDis < minLogicDis) {
+                    minLogicDis = logicDis;
+                    targetCreature = creature;
+                }
             }
         }
-
-        let inRangeSkill: Skill = null;
         if (targetCreature && minLogicDis !== undefined) {
             inRangeSkill = this.owner.SkillMgr.isExistCastRangeInSkill(this.context, minLogicDis, targetCreature);
         }

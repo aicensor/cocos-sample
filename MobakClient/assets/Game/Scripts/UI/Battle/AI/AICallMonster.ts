@@ -72,39 +72,37 @@ export class AICallMonster extends AIBase{
         if(this.owner.IsDeath){  //死亡
             return;
         }
-        let targetTeamType2 = this.owner.teamType2 == TeamType2.Blue ? TeamType2.Red : TeamType2.Blue;  //目标队伍类型
-
-        // [PERF Pkg-N Phase 1] Grid-backed query — same conversion as
-        // AISoldier.SearchTarget. Was iterating ALL creatures every tick;
-        // now only those inside searchTargetRange.
-        const radius = LogicRenderConvert.RenderToLogic_Value(this.searchTargetRange);
-        const enemies = CreatureManager.Instance.FindUnitsInRange(
-            this.owner.logicPosition.x, this.owner.logicPosition.z, radius,
-            -1, this.owner.teamType2, true,
-            ShapeType.circle,
-            undefined, undefined, undefined,
-            true,
-            undefined,
-            this.target,
-        );
-
+        let targetTeamType2 = this.owner.teamType2 == TeamType2.Blue ? TeamType2.Red : TeamType2.Blue;
         let minLogicDis: number;
         let targetCreature: Creature = null;
-        for (let i = 0; i < enemies.length; i++) {
-            const c = enemies[i];
-            if (c.teamType2 == targetTeamType2) {
-                targetCreature = c;
-                minLogicDis = Math.floor(c.dir);
-                break;
+        let inRangeSkill: Skill = null;
+
+        // [PERF Pkg-N Phase 1 v2] orderedCreatureList walk — see AISoldier
+        // for the rationale (FindUnitsInRange's per-call overhead was a
+        // net regression for many-small-queries pattern).
+        const list = CreatureManager.Instance.orderedCreatureList;
+        const myX = this.owner.logicPosition.x;
+        const myZ = this.owner.logicPosition.z;
+        for (let i = 0; i < list.length; i++) {
+            const creature = list[i];
+            if (!creature.IsDeath && creature.teamType2 == targetTeamType2) {
+                if (creature.battleAttribute.StealthCount > 0) continue;
+                const logicDis = Math.floor(MathUtil.GetDistance(myX, myZ, creature.logicPosition.x, creature.logicPosition.z));
+                if (this.target && creature.entityId == this.target.entityId) {
+                    minLogicDis = logicDis;
+                    targetCreature = creature;
+                    break;
+                } else if (minLogicDis === undefined || logicDis < minLogicDis) {
+                    minLogicDis = logicDis;
+                    targetCreature = creature;
+                }
             }
         }
-
-        let inRangeSkill: Skill = null;
         if (targetCreature && minLogicDis !== undefined) {
             inRangeSkill = this.owner.SkillMgr.isExistCastRangeInSkill(this.context, minLogicDis, targetCreature);
         }
         this.targetLogicDis = minLogicDis;
-        if (targetCreature && minLogicDis !== undefined) {
+        if (targetCreature && minLogicDis !== undefined && minLogicDis < LogicRenderConvert.RenderToLogic_Value(this.searchTargetRange)) {
             this.SetTarget(targetCreature, inRangeSkill);
             if (inRangeSkill) {
               this.aiState = Constant.AIState.fight;
