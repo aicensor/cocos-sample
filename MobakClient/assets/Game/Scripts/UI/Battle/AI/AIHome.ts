@@ -11,6 +11,7 @@ import { Skill } from "../Models/Skill";
 import { BattleGlobal } from "../Utils/BattleGlobal";
 import { LogicRenderConvert } from "../Utils/LogicRenderConvert";
 import { AIBase } from "./AIBase";
+import { ShapeType } from "../enums/ShapeType";
 
 /**
  * ai水晶
@@ -71,18 +72,25 @@ export class AIHome extends AIBase{
         if(this.owner.IsDeath){  //死亡
             return;
         }
-        let targetTeamType2 = this.owner.teamType2 == TeamType2.Blue ? TeamType2.Red : TeamType2.Blue;  //目标队伍类型
-        let inRangeSkill:Skill = null;  //在技能释放范围中
-        //遍历所有生物
-        let creatureMap = CreatureManager.Instance.creatureMap;
-        let creatureData = creatureMap.data;
+        let targetTeamType2 = this.owner.teamType2 == TeamType2.Blue ? TeamType2.Red : TeamType2.Blue;
+        let inRangeSkill:Skill = null;
+
+        // [PERF Pkg-N Phase 1] Grid-backed query — same as AIFyt.
+        const radius = LogicRenderConvert.RenderToLogic_Value(this.castRange + 5);
+        const enemies = CreatureManager.Instance.FindUnitsInRange(
+            this.owner.logicPosition.x, this.owner.logicPosition.z, radius,
+            -1, this.owner.teamType2, true,
+            ShapeType.circle,
+            undefined, undefined, undefined,
+            true, undefined, this.target,
+        );
 
         let isEnemyBotInRange = false;
-        for (let entityId in creatureData) {
-            let creature = creatureMap.get(entityId) as Creature;
-            if (!creature.IsDeath && creature.teamType2 == targetTeamType2 && creature.characterDefine.Class == Constant.CharacterClass.Soldier) {  //未死亡是目标队伍类型
-                let logicDis = Math.floor(MathUtil.GetDistance(this.owner.logicPosition.x, this.owner.logicPosition.z, creature.logicPosition.x, creature.logicPosition.z));
-                inRangeSkill = this.owner.SkillMgr.isExistCastRangeInSkill(this.context, logicDis, creature);  
+        for (let i = 0; i < enemies.length; i++) {
+            const creature = enemies[i];
+            if (creature.teamType2 == targetTeamType2 && creature.characterDefine.Class == Constant.CharacterClass.Soldier) {
+                const logicDis = Math.floor(creature.dir);
+                inRangeSkill = this.owner.SkillMgr.isExistCastRangeInSkill(this.context, logicDis, creature);
                 if (inRangeSkill) {
                     isEnemyBotInRange = true;
                     break;
@@ -160,32 +168,32 @@ export class AIHome extends AIBase{
         if(this.owner.IsDeath){  //死亡
             return;
         }
-        let targetTeamType2 = this.owner.teamType2 == TeamType2.Blue ? TeamType2.Red : TeamType2.Blue;  //目标队伍类型
-        let minLogicDis: number;  //最小距离
-        let targetCreature: Creature = null;   //目标生物
-        let inRangeSkill:Skill = null;  //在技能释放范围中
-        //遍历所有生物
-        let creatureMap = CreatureManager.Instance.creatureMap;
-        let creatureData = creatureMap.data;
-        for (let entityId in creatureData) {
-            let creature = creatureMap.get(entityId) as Creature;
-            if (!creature.IsDeath && creature.teamType2 == targetTeamType2) {  //未死亡是目标队伍类型
-                // if(creature.battleAttribute.StealthCount > 0){  //查找目标，已经隐身
-                //     continue;
-                // }
-                let logicDis = Math.floor(MathUtil.GetDistance(this.owner.logicPosition.x, this.owner.logicPosition.z, creature.logicPosition.x, creature.logicPosition.z));
-                if(this.target && creature.entityId == this.target.entityId){  //已存在目标
-                    minLogicDis = logicDis;
-                    targetCreature = creature;
-                    break;
-                }else if (!minLogicDis || logicDis < minLogicDis) {
-                    minLogicDis = logicDis;
-                    targetCreature = creature;
-                }
+        let targetTeamType2 = this.owner.teamType2 == TeamType2.Blue ? TeamType2.Red : TeamType2.Blue;
+
+        // [PERF Pkg-N Phase 1] Grid-backed query — same as AIFyt.
+        const radius = LogicRenderConvert.RenderToLogic_Value(this.castRange + 5);
+        const enemies = CreatureManager.Instance.FindUnitsInRange(
+            this.owner.logicPosition.x, this.owner.logicPosition.z, radius,
+            -1, this.owner.teamType2, true,
+            ShapeType.circle,
+            undefined, undefined, undefined,
+            true, undefined, this.target,
+        );
+
+        let minLogicDis: number;
+        let targetCreature: Creature = null;
+        for (let i = 0; i < enemies.length; i++) {
+            const c = enemies[i];
+            if (c.teamType2 == targetTeamType2) {
+                targetCreature = c;
+                minLogicDis = Math.floor(c.dir);
+                break;
             }
         }
-        if(targetCreature && minLogicDis){  //根据最近目标的距离，查找技能
-            inRangeSkill = this.owner.SkillMgr.isExistCastRangeInSkill(this.context, minLogicDis, targetCreature);  
+
+        let inRangeSkill: Skill = null;
+        if (targetCreature && minLogicDis !== undefined) {
+            inRangeSkill = this.owner.SkillMgr.isExistCastRangeInSkill(this.context, minLogicDis, targetCreature);
         }
         this.targetLogicDis = minLogicDis;
         if(targetCreature && inRangeSkill){  //在寻敌范围中, 存在可用技能

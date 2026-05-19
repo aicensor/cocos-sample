@@ -458,25 +458,32 @@ import { User } from "../../../Models/User";
         let targetCreature: Creature = null;   //目标生物
         let inRangeSkill:Skill = null;  //在技能释放范围中
         let isExistEnemyHero:boolean = false;  //是否存在敌方英雄
-        //遍历所有生物
-        let creatureMap = CreatureManager.Instance.creatureMap;
-        let creatureData = creatureMap.data;
-        // let changeOffsetFlag:boolean = false;
-        // let enemyBuildTarget = this.enemyBuildCreature?.AI?.ai.target;   //敌方水晶或防御塔攻击目标
-        for (let entityId in creatureData) {
-            let creature = creatureMap.get(entityId) as Creature;
+
+        // [PERF Pkg-N Phase 1] Walk orderedCreatureList instead of
+        // for-in over creatureMap.data. Kills the determinism risk
+        // (CLAUDE.md ban on for-in for non-array objects). Doesn't
+        // use FindUnitsInRange grid here because the prioritization
+        // logic below is complex (hero-vs-creep priority,
+        // skill-vs-normal range thresholds) and easier to verify
+        // bit-for-bit equivalent with a straight list walk.
+        // Pkg-N Phase 2 may revisit with grid + post-filter for
+        // performance, but 1-6 heroes makes the per-call cost less
+        // critical than minion/tower counts.
+        const list = CreatureManager.Instance.orderedCreatureList;
+        for (let li = 0; li < list.length; li++) {
+            const creature = list[li];
             if(creature.IsDeath || creature.battleAttribute.StealthCount > 0){  //查找目标，已经死亡或隐身
-              continue;  
+              continue;
             }
-                   
+
             if (creature.teamType2 == targetTeamType2) {  //未死亡是目标队伍类型
               let logicDis = Math.floor(MathUtil.GetDistance(this.owner.logicPosition.x, this.owner.logicPosition.z, creature.logicPosition.x, creature.logicPosition.z));
 
-              let creatureRadiusLogic = LogicRenderConvert.RenderToLogic_Value(creature.characterDefine.Radius);                
-              if(creature.creatureType == CreatureType.Character || 
+              let creatureRadiusLogic = LogicRenderConvert.RenderToLogic_Value(creature.characterDefine.Radius);
+              if(creature.creatureType == CreatureType.Character ||
                 (creature.characterDefine.Class == Constant.CharacterClass.Fyt
                   || creature.characterDefine.Class == Constant.CharacterClass.ShuiJin
-                  || creature.characterDefine.Class == Constant.CharacterClass.CallMonster)) {    
+                  || creature.characterDefine.Class == Constant.CharacterClass.CallMonster)) {
                   if((logicDis < this.skillMaxCastRangeLogic + creatureRadiusLogic || logicDis < this.normalMaxCastRangeLogic + creatureRadiusLogic) && (!minLogicDis || logicDis < minLogicDis)){  //存在敌方英雄，在施法范围中
                     isExistEnemyHero = true;
                     minLogicDis = logicDis;
@@ -536,15 +543,17 @@ import { User } from "../../../Models/User";
      * 查询敌方距离出生地最远的防御塔或水晶
      */
     public queryMaxFarFytShuiJin():Creature{
-        let newLogicZ:number;  
+        let newLogicZ:number;
         let myBuildCreature:Creature;
-        //遍历所有生物
-        let creatureMap = CreatureManager.Instance.creatureMap;
-        let creatureData = creatureMap.data;
-        for (let entityId in creatureData) {
-             let creature = creatureMap.get(entityId) as Creature;
+        // [PERF Pkg-N Phase 1] Walk orderedCreatureList — same determinism
+        // fix as the SearchTarget above. This query has no spatial radius
+        // (sorts by Z), so the grid doesn't help; just kill the for-in
+        // determinism violation.
+        const list = CreatureManager.Instance.orderedCreatureList;
+        for (let li = 0; li < list.length; li++) {
+             const creature = list[li];
              if(creature.IsDeath || creature.teamType2 == this.owner.teamType2){  //已死亡、我方队伍
-               continue;  
+               continue;
              }
              let Class = creature.characterDefine.Class;
              //防御塔或水晶
@@ -560,7 +569,7 @@ import { User } from "../../../Models/User";
                   if(!newLogicZ || logicZ > newLogicZ){
                     newLogicZ = logicZ;
                     myBuildCreature = creature;
-                  }  
+                  }
                 }
              }
         }

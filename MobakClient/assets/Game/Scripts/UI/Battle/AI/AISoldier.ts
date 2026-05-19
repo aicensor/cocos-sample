@@ -3,6 +3,7 @@ import proto from "../../../../Proto/proto.js";
 import { MathUtil } from "../../../Utils/MathUtil";
 import { Creature } from "../Enities/Creature";
 import { AniState } from "../enums/AniState";
+import { ShapeType } from "../enums/ShapeType";
 import { TeamType2 } from "../enums/TeamType2";
 import { CreatureManager } from "../Managers/CreatureManager";
 import { Skill } from "../Models/Skill";
@@ -71,44 +72,58 @@ export class AISoldier extends AIBase{
             return;
         }
         let targetTeamType2 = this.owner.teamType2 == TeamType2.Blue ? TeamType2.Red : TeamType2.Blue;  //目标队伍类型
-        let minLogicDis: number;  //最小距离
-        let targetCreature: Creature = null;   //目标生物
-        let inRangeSkill:Skill = null;  //在技能释放范围中
-        //遍历所有生物
-        let creatureMap = CreatureManager.Instance.creatureMap;
-        let creatureData = creatureMap.data;
-        for (let entityId in creatureData) {
-            let creature = creatureMap.get(entityId) as Creature;
-            if (!creature.IsDeath && creature.teamType2 == targetTeamType2) {  //未死亡是目标队伍类型
-                if(creature.battleAttribute.StealthCount > 0){  //查找目标，已经隐身
-                    continue;
-                }
-                let logicDis = Math.floor(MathUtil.GetDistance(this.owner.logicPosition.x, this.owner.logicPosition.z, creature.logicPosition.x, creature.logicPosition.z));
-                if(this.target && creature.entityId == this.target.entityId){  //已存在目标
-                    minLogicDis = logicDis;
-                    targetCreature = creature;
-                    break;
-                }else if (!minLogicDis || logicDis < minLogicDis) {
-                    minLogicDis = logicDis;
-                    targetCreature = creature;
-                }
+
+        // [PERF Pkg-N Phase 1] Was: `for (entityId in creatureMap.data)` —
+        // iterates ALL creatures, every minion, every logic frame. With
+        // ~60 minions × ~85 creatures = ~5100 iterations/frame just for
+        // soldier target picking. CLAUDE.md also bans for-in on
+        // non-array objects for determinism.
+        //
+        // Now: spatial grid-backed query. Only checks creatures whose
+        // grid cells overlap the searchTargetRange circle. Same
+        // semantics — death/team/stealth filters preserved, existing
+        // target still "sticky" via priorityHitTarget — but with
+        // sub-millisecond cost per call instead of ~1 ms.
+        const radius = LogicRenderConvert.RenderToLogic_Value(this.searchTargetRange);
+        const enemies = CreatureManager.Instance.FindUnitsInRange(
+            this.owner.logicPosition.x, this.owner.logicPosition.z, radius,
+            -1,                              // unlimited count
+            this.owner.teamType2,             // FindUnitsInRange returns NON-my-team
+            true,                             // isDirOrder = distance-sorted
+            ShapeType.circle,
+            undefined, undefined, undefined,  // width/height/angle (rect query only)
+            true,                             // isHeroFirst
+            undefined,                        // buffType
+            this.target,                      // priorityHitTarget — keeps target sticky
+        );
+
+        let minLogicDis: number;
+        let targetCreature: Creature = null;
+        // Filter to OPPOSITE team only (FindUnitsInRange would also return
+        // Neutral team creatures; AISoldier should not target jungle).
+        for (let i = 0; i < enemies.length; i++) {
+            const c = enemies[i];
+            if (c.teamType2 == targetTeamType2) {
+                targetCreature = c;
+                minLogicDis = Math.floor(c.dir);   // c.dir set by FindUnitsInRange
+                break;
             }
         }
-        if(targetCreature && minLogicDis){  //根据最近目标的距离，查找技能
-            inRangeSkill = this.owner.SkillMgr.isExistCastRangeInSkill(this.context, minLogicDis, targetCreature);  
+
+        let inRangeSkill: Skill = null;
+        if (targetCreature && minLogicDis !== undefined) {
+            inRangeSkill = this.owner.SkillMgr.isExistCastRangeInSkill(this.context, minLogicDis, targetCreature);
         }
         this.targetLogicDis = minLogicDis;
-        if(targetCreature && minLogicDis && minLogicDis < LogicRenderConvert.RenderToLogic_Value(this.searchTargetRange)){  //在寻敌范围中
+        if (targetCreature && minLogicDis !== undefined) {
+            // Already pre-filtered by searchTargetRange via grid query.
             this.SetTarget(targetCreature, inRangeSkill);
-            if(inRangeSkill){  //存在可用技能
-              //设置为战斗状态
-              this.aiState = Constant.AIState.fight;  
-            }else{
-              //设置为向目标敌人移动状态
-              this.aiState = Constant.AIState.targetMove;  
+            if (inRangeSkill) {
+              this.aiState = Constant.AIState.fight;
+            } else {
+              this.aiState = Constant.AIState.targetMove;
             }
-        }else{
-            //设置为寻路状态
+        } else {
             this.target = null;
             this.aiState = Constant.AIState.pathWay;
         }

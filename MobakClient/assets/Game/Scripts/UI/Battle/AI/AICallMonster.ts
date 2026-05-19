@@ -11,6 +11,7 @@ import { Constant } from "../../../../../Scripts/Utils/Constant";
 import { LogicRenderConvert } from "../Utils/LogicRenderConvert";
 import { AIBase } from "./AIBase";
 import { CallMonster } from "../SpawnMon/CallMonster";
+import { ShapeType } from "../enums/ShapeType";
 
 /**
  * ai召唤怪物
@@ -72,44 +73,45 @@ export class AICallMonster extends AIBase{
             return;
         }
         let targetTeamType2 = this.owner.teamType2 == TeamType2.Blue ? TeamType2.Red : TeamType2.Blue;  //目标队伍类型
-        let minLogicDis: number;  //最小距离
-        let targetCreature: Creature = null;   //目标生物
-        let inRangeSkill:Skill = null;  //在技能释放范围中
-        //遍历所有生物
-        let creatureMap = CreatureManager.Instance.creatureMap;
-        let creatureData = creatureMap.data;
-        for (let entityId in creatureData) {
-            let creature = creatureMap.get(entityId) as Creature;
-            if (!creature.IsDeath && creature.teamType2 == targetTeamType2) {  //未死亡是目标队伍类型
-                if(creature.battleAttribute.StealthCount > 0){  //查找目标，已经隐身
-                    continue;
-                }
-                let logicDis = Math.floor(MathUtil.GetDistance(this.owner.logicPosition.x, this.owner.logicPosition.z, creature.logicPosition.x, creature.logicPosition.z));
-                if(this.target && creature.entityId == this.target.entityId){  //已存在目标
-                    minLogicDis = logicDis;
-                    targetCreature = creature;
-                    break;
-                }else if (!minLogicDis || logicDis < minLogicDis) {
-                    minLogicDis = logicDis;
-                    targetCreature = creature;
-                }
+
+        // [PERF Pkg-N Phase 1] Grid-backed query — same conversion as
+        // AISoldier.SearchTarget. Was iterating ALL creatures every tick;
+        // now only those inside searchTargetRange.
+        const radius = LogicRenderConvert.RenderToLogic_Value(this.searchTargetRange);
+        const enemies = CreatureManager.Instance.FindUnitsInRange(
+            this.owner.logicPosition.x, this.owner.logicPosition.z, radius,
+            -1, this.owner.teamType2, true,
+            ShapeType.circle,
+            undefined, undefined, undefined,
+            true,
+            undefined,
+            this.target,
+        );
+
+        let minLogicDis: number;
+        let targetCreature: Creature = null;
+        for (let i = 0; i < enemies.length; i++) {
+            const c = enemies[i];
+            if (c.teamType2 == targetTeamType2) {
+                targetCreature = c;
+                minLogicDis = Math.floor(c.dir);
+                break;
             }
         }
-        if(targetCreature && minLogicDis){  //根据最近目标的距离，查找技能
-            inRangeSkill = this.owner.SkillMgr.isExistCastRangeInSkill(this.context, minLogicDis, targetCreature);  
+
+        let inRangeSkill: Skill = null;
+        if (targetCreature && minLogicDis !== undefined) {
+            inRangeSkill = this.owner.SkillMgr.isExistCastRangeInSkill(this.context, minLogicDis, targetCreature);
         }
         this.targetLogicDis = minLogicDis;
-        if(targetCreature && minLogicDis && minLogicDis < LogicRenderConvert.RenderToLogic_Value(this.searchTargetRange)){  //在寻敌范围中
+        if (targetCreature && minLogicDis !== undefined) {
             this.SetTarget(targetCreature, inRangeSkill);
-            if(inRangeSkill){  //存在可用技能
-              //设置为战斗状态
-              this.aiState = Constant.AIState.fight;  
-            }else{
-              //设置为向目标敌人移动状态
-              this.aiState = Constant.AIState.targetMove;  
+            if (inRangeSkill) {
+              this.aiState = Constant.AIState.fight;
+            } else {
+              this.aiState = Constant.AIState.targetMove;
             }
-        }else{
-            //设置为寻路状态
+        } else {
             this.target = null;
             this.aiState = Constant.AIState.pathWay;
         }
