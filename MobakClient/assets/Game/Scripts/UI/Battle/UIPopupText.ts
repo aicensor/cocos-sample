@@ -9,6 +9,8 @@ import { Util } from '../../Utils/Util';
 import { Creature } from './Enities/Creature';
 import { BattleGlobal } from './Utils/BattleGlobal';
 import { DamageType } from './enums/DamageType';
+import { RenderScaleOpt } from './Utils/RenderScaleOpt';
+import { VisibilityLODOpt } from './Utils/VisibilityLODOpt';
 const { ccclass, property } = _decorator;
 
 
@@ -48,7 +50,7 @@ export class UIPopupText extends Component {
     private _oriScale: Vec3 = new Vec3(0.7, 0.7, 0.7);//初始缩放
     private _scale_1: Vec3 = new Vec3(1, 1, 1);//最开始缩放
     private _scale_2: Vec3 = new Vec3();//最终缩放
-    
+
     private owner: Creature = null;
     private caster: Creature = null;
     private popupOffset : Vec3 = new Vec3();  //字体偏移
@@ -268,10 +270,26 @@ export class UIPopupText extends Component {
             this._oriWorPos.lerp(this._targetPos, BattleGlobal.piaoZiChaZhi);
             if (this.isFollowOwner) {  //跟随主角
                 Vec3.add(this.newWorPos, this._oriWorPos, this.ownerParent.worldPosition);
+                // [PERF Pkg-O] Pre-cull off-screen popups before the
+                // expensive convertToUINode call. No-op when the LOD
+                // package is disabled.
+                if (VisibilityLODOpt.isCulled(this.newWorPos.x, this.newWorPos.z)) {
+                    if (this.node.active) this.node.active = false;
+                    return;
+                }
                 this.cameraComponent?.convertToUINode(this.newWorPos, this.node.parent, this._curWorPos);
+                // [PERF Pkg-F bug fix] See UIWorldElement.updateRendering.
+                RenderScaleOpt.CompensateUIVec3(this._curWorPos);
                 this.node.setPosition(this._curWorPos);
             }else{
+                // [PERF Pkg-O] Same pre-cull for stationary popups.
+                if (VisibilityLODOpt.isCulled(this._oriWorPos.x, this._oriWorPos.z)) {
+                    if (this.node.active) this.node.active = false;
+                    return;
+                }
                 this.cameraComponent?.convertToUINode(this._oriWorPos, this.node.parent, this._curWorPos);
+                // [PERF Pkg-F bug fix] See UIWorldElement.updateRendering.
+                RenderScaleOpt.CompensateUIVec3(this._curWorPos);
                 this.node.setPosition(this._curWorPos);
             }
         }

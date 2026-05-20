@@ -72,7 +72,8 @@ export class RenderScaleOpt {
    * Production builds should ship with whatever value you've decided
    * is best for the target hardware fleet.
    */
-  public static readonly ENABLED: boolean = false;
+  // Runtime-mutable (was `readonly`). Flipped by PerfFlagsPanel.
+  public static ENABLED: boolean = false;
 
   /**
    * Render scale factor. Only consulted when ENABLED === true.
@@ -85,7 +86,10 @@ export class RenderScaleOpt {
    *
    * UI is never affected — only the 3D world buffer is downsampled.
    */
-  public static readonly RENDER_SCALE: number = 0.85;
+  // Runtime-mutable (was `readonly`). Driven by PerfFlagsPanel.
+  // Range: 0.25 .. 1.0. Values >= 1.0 effectively disable scaling
+  // (apply() returns early on the degenerate case).
+  public static RENDER_SCALE: number = 0.85;
 
   private static _applied = false;
   private static _camera3D: Camera | null = null;
@@ -175,6 +179,59 @@ export class RenderScaleOpt {
   /** Currently-configured scale (read-only). */
   public static getScale(): number {
     return RenderScaleOpt.RENDER_SCALE;
+  }
+
+  /**
+   * [PERF Pkg-F bug fix] Post-correct the result of
+   * `Camera.convertToUINode(...)` when the 3D camera is rendering into
+   * a sub-native RenderTexture.
+   *
+   * Why this is the right fix (verified empirically with a diagnostic
+   * print at scale=0.7):
+   *   - `worldToScreen` returns RT-pixel coords:
+   *       wts = ((ndc + 1)/2) × cam._width
+   *     where cam._width = visibleSize × DPR × scale under Pkg-F.
+   *   - `convertToNodeSpaceAR` then does, in effect:
+   *       out = (wts − RT_half) / DPR
+   *     which simplifies under Pkg-F to:
+   *       out = ndc × visibleSize/2 × scale
+   *     i.e. the *correct* local position multiplied by `scale`.
+   *
+   *   So the buggy output is exactly `correct × scale`. The fix is
+   *   simply to divide by scale — no center subtraction, no DPR term,
+   *   no manual worldToScreen.
+   *
+   * No-op when ENABLED is false or scale ≥ 1.0 (same cost as a single
+   * boolean check, like the other Pkg-F gating).
+   */
+  public static CompensateUIVec3(out: Vec3): void {
+    if (!RenderScaleOpt.ENABLED) return;
+    const s = RenderScaleOpt.RENDER_SCALE;
+    if (!(s > 0) || s >= 1.0) return;
+    const invS = 1.0 / s;
+    out.x *= invS;
+    out.y *= invS;
+    // z is depth — untouched.
+  }
+
+  /**
+   * Tear down (if applied) and re-apply with the current ENABLED /
+   * RENDER_SCALE values. Used by PerfFlagsPanel when the user toggles
+   * the master switch or picks a new scale mid-match.
+   *
+   * `apply()` is idempotent and gated by `_applied`, so we MUST call
+   * `reset()` first to force a fresh build at the new scale — otherwise
+   * the early `if (this._applied) return` short-circuits and nothing
+   * changes.
+   *
+   * Safe to call with `camera3D = null` while ENABLED is false (the
+   * apply path will early-return and reset() will have undone any
+   * prior state). When camera is null AND ENABLED is true, apply()
+   * logs a warning and skips — caller should pass a real camera ref.
+   */
+  public static reapply(camera3D: Camera | null): void {
+    this.reset();
+    this.apply(camera3D);
   }
 
   // ---------- internals ----------
@@ -380,4 +437,11 @@ export class RenderScaleOpt {
       if (widget) widget.updateAlignment();
     }
   }
+}
+
+// Expose globally so DevTools can drive flags / inspect state directly:
+//   RenderScaleOpt.ENABLED = false
+//   RenderScaleOpt.RENDER_SCALE = 0.5
+if (typeof (globalThis as any) !== "undefined") {
+  (globalThis as any).RenderScaleOpt = RenderScaleOpt;
 }

@@ -58,7 +58,8 @@ export class ChasingBudgetOpt {
    * builds should ship with whatever value performs best for the target
    * hardware fleet (probably true).
    */
-  public static readonly ENABLED: boolean = false;
+  // Runtime-mutable (was `readonly`). Flipped by PerfFlagsPanel.
+  public static ENABLED: boolean = false;
 
   /**
    * Time budget (ms) for the catch-up loop per render tick. The loop

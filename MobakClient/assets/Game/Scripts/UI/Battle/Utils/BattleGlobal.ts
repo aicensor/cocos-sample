@@ -156,6 +156,28 @@ export class BattleGlobal {
 
   public static fogIsOn: boolean = true;
   public static colliderIsOn: boolean = true;
+  /**
+   * [PERF DIAG] Master switch for soldier (minion) collision detection.
+   *
+   * When `false`:
+   *   - Each minion's own per-frame Creature.MoveHandle() skips both
+   *     CollisionCheck and TerrainYDiffCollisionCheck entirely → saves
+   *     N_minion × (creatureList.length + rectObstacles.length +
+   *     terrainCubes.length) per-frame iteration work.
+   *   - Other creatures' CollisionCheck loop skips iterations where the
+   *     OTHER creature is a minion → heroes / towers / bosses no longer
+   *     spend time pushing back against minion bodies.
+   *
+   * DETERMINISM WARNING:
+   *   This flag CHANGES simulation behaviour. Two clients running with
+   *   different values WILL desync (minions will pile through each
+   *   other on one client and not on the other). It exists purely as
+   *   a single-client perf-bisection tool. Leave it `true` for any
+   *   multiplayer or lockstep-validated session.
+   *
+   * Default `true` preserves the pre-flag behaviour bit-for-bit.
+   */
+  public static colliderIsOnForMinions: boolean = true;
   public static gainCoinExpRange: number = 5;
 
   public static bulletDegreeControlMaxRange = 30;  // AA AAAA(AA)

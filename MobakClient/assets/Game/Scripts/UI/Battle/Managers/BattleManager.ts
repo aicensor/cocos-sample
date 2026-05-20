@@ -8,6 +8,7 @@ import { User } from '../../../Models/User';
 import { DataManager } from '../../../Managers/DataManager';
 import { CreatureManager } from './../Managers/CreatureManager';
 import { CullDiagOverlay } from "../Utils/CullDiagOverlay";
+import { PerfFlagsPanel } from "../Utils/PerfFlagsPanel";
 import { TeamType2 } from './../enums/TeamType2';
 import { MathUtil } from '../../../Utils/MathUtil';
 import { _decorator, instantiate, Node, Component, Vec3, AnimationComponent, Prefab, UITransform, game, director, CameraComponent, Material, Texture2D, sys, Camera, Vec2, Game } from 'cc';
@@ -174,6 +175,10 @@ export class BattleManager extends Component {
     BattleManager.Instance = this;
     EventManager.Instance.addListener(EventType.OnForceGameOverRes, this.OnForceGameOver, this);
     this.Clear();
+    // [DIAG] Build the runtime perf-flags panel on first battle load.
+    // Idempotent — safe to call again on later battles. Also restores
+    // persisted flag values from localStorage before any UI renders.
+    PerfFlagsPanel.ensureCreated();
     if (Constant.IsTestHeroMode) {
       this.doPreloadForTest();
     } else {
@@ -1057,12 +1062,22 @@ export class BattleManager extends Component {
     }
 
     // [PERF Pkg-L diag] Real-time on-screen overlay showing how many
-    // creatures Pkg-L is currently animating vs freezing. Useful for
-    // verifying the cull is firing (counts shift as camera pans) AND
-    // for diagnosing the "visible creatures freezing" bug — if the
-    // overlay reports e.g. "culled=12" while 12 visible creatures are
-    // standing still on screen, the cull predicate is wrong. Update
-    // throttled to 10 Hz inside the overlay class so cost is trivial.
+    // creatures would be culled by Pkg-L's freeze predicate.
+    //
+    // The counter is INDEPENDENT of Creature.FREEZE_OFFSCREEN_ANIM:
+    // it inspects the canonical cull predicate (`hpBarNode.active`)
+    // rather than the runtime state of `animationController.enabled`.
+    // Two reasons that matters:
+    //   1. Lets the overlay produce meaningful counts even when the
+    //      FREEZE flag is off (useful when toggling via the in-game
+    //      perf panel — otherwise the overlay would report 0 culled
+    //      because nothing has flipped the controller yet).
+    //   2. Decouples diagnostic semantics from optimisation semantics.
+    //      The overlay tells you "how many WOULD be culled"; the
+    //      FREEZE flag controls "actually cull them".
+    //
+    // Update throttled to 10 Hz inside the overlay class so cost
+    // is trivial.
     if (CullDiagOverlay.ENABLED) {
       const list = CreatureManager.Instance.orderedCreatureList;
       let rendered = 0;
@@ -1070,10 +1085,12 @@ export class BattleManager extends Component {
       for (let i = 0; i < list.length; i++) {
         const c = list[i];
         if (!c) continue;
-        // animationController may be null on creature types without
-        // skinned animation (turrets, crystals); count them as
-        // rendered since the cull doesn't apply to them.
-        if (c.animationController && !c.animationController.enabled) {
+        // Use the same predicate Pkg-L uses inside Creature.update():
+        // hpBarNode.active. Falls back to "rendered" when the node is
+        // missing (early-spawn frames, or creature types like crystals
+        // / towers that don't show an HP bar — they aren't subject to
+        // the cull anyway).
+        if (c.hpBarNode && !c.hpBarNode.active) {
           culled++;
         } else {
           rendered++;

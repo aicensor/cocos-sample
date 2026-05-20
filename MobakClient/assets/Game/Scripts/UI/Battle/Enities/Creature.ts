@@ -108,7 +108,8 @@ export class Creature implements IStateRollback {
    * player pans back, the death animation may snap rather than play
    * smoothly from frame 0. Acceptable trade-off; refine if reported.
    */
-  public static readonly FREEZE_OFFSCREEN_ANIM: boolean = false;
+  // Runtime-mutable (was `readonly`). Flipped by PerfFlagsPanel.
+  public static FREEZE_OFFSCREEN_ANIM: boolean = false;
 
   /**
    * [PERF Pkg-L] Cached last-toggle state for the freeze logic.
@@ -117,6 +118,30 @@ export class Creature implements IStateRollback {
    * the read + compare.
    */
   private _lastAnimEnabled: boolean = true;
+
+  /**
+   * [PERF Pkg-L] Reset every live creature's animation-controller to
+   * the un-frozen state. Used when FREEZE_OFFSCREEN_ANIM is toggled
+   * OFF at runtime (via PerfFlagsPanel) — otherwise creatures the cull
+   * had paused will stay paused forever, because the per-frame block
+   * in update() is gated by FREEZE_OFFSCREEN_ANIM and won't run.
+   *
+   * Resets BOTH the controller.enabled flag AND the per-instance
+   * _lastAnimEnabled cache: if we left the cache at `false` while the
+   * actual controller is now `true`, a subsequent FREEZE-on tick would
+   * see `wantEnabled === _lastAnimEnabled` (both false for off-screen
+   * units) and short-circuit, leaving the controller stuck enabled.
+   */
+  public static UnfreezeAll(): void {
+    const list = CreatureManager.Instance && CreatureManager.Instance.orderedCreatureList;
+    if (!list) return;
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      if (!c) continue;
+      if (c.animationController) c.animationController.enabled = true;
+      c._lastAnimEnabled = true;
+    }
+  }
 
   public entityId: number;  //实体id
   public characterDefine: CharacterDefine;  //角色配置
@@ -1301,6 +1326,16 @@ export class Creature implements IStateRollback {
    */
   public MoveHandle(isPrediction = false, isUpdateRendering = true, isReadRenderValue = false) {
     if (BattleGlobal.colliderIsOn) {
+      // [PERF DIAG] Minion-collision opt-out. When BattleGlobal
+      // .colliderIsOnForMinions is false, minions skip both the
+      // creature-vs-creature collision pass AND the terrain Y-diff
+      // adjustment. The terrain skip is fine in practice because
+      // minions follow flat lane waypoints — no stepped terrain.
+      // See BattleGlobal.colliderIsOnForMinions for the desync caveat.
+      if (!BattleGlobal.colliderIsOnForMinions
+          && this.characterDefine.Class == Constant.CharacterClass.Soldier) {
+        return;
+      }
       CollisionCheckManager.Instance.CollisionCheck(this, isPrediction, isUpdateRendering, isReadRenderValue);
       CollisionCheckManager.Instance.TerrainYDiffCollisionCheck(this, isPrediction, isUpdateRendering, isReadRenderValue);
     }

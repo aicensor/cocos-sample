@@ -49,8 +49,12 @@ export class LogicFrameDiagOpt {
   /**
    * MASTER FLAG — when false, all methods early-return. Bit-for-bit
    * identical to a build where Pkg-H was never compiled in.
+   *
+   * Runtime-mutable so PerfFlagsPanel can toggle it mid-match. (Was
+   * `readonly` for inlining hints; flipping at runtime is more useful
+   * than the micro-optimisation here.)
    */
-  public static readonly ENABLED: boolean = false;
+  public static ENABLED: boolean = false;
 
   /**
    * Frames whose total OnHandlerFrame cost exceeds this threshold (ms)

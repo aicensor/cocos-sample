@@ -1,4 +1,4 @@
-import { _decorator, Component, Node, Sprite, Label, SpriteFrame, tween, Vec3, CameraComponent } from 'cc';
+import { _decorator, Component, Node, Sprite, Label, SpriteFrame, tween, UITransform, Vec3, CameraComponent } from 'cc';
 import { ItemDefine } from '../../../../Data/ItemDefine';
 import { DataManager } from '../../../../Managers/DataManager';
 import { MathUtil } from '../../../../Utils/MathUtil';
@@ -12,6 +12,8 @@ import { RandomUtil } from '../../Utils/RandomUtil';
 import { SoundDefine } from '../../../../../../Scripts/Sound/SoundDefine';
 import { Constant } from '../../../../../../Scripts/Utils/Constant';
 import { LoadResUtil } from '../../../../../../Scripts/Utils/LoadResUtil';
+import { RenderScaleOpt } from '../../Utils/RenderScaleOpt';
+import { VisibilityLODOpt } from '../../Utils/VisibilityLODOpt';
 const { ccclass, property } = _decorator;
 
 @ccclass('UIDrops')
@@ -117,10 +119,18 @@ export class UIDrops extends Component {
         this._oriWorPos.lerp(this._targetPos, 0.1);
         if (this.isFollowOwner) {  //跟随自己
           Vec3.add(this.newWorPos, this._oriWorPos, this.owner.renderPosition);
-        }else{  
+        }else{
           this.newWorPos.set(this._oriWorPos);
         }
+      // [PERF Pkg-O] Pre-cull off-screen drops before convertToUINode.
+      // No-op when VisibilityLODOpt.ENABLED is false.
+      if (VisibilityLODOpt.isCulled(this.newWorPos.x, this.newWorPos.z)) {
+        if (this.node.active) this.node.active = false;
+        return;
+      }
       this.cameraComponent?.convertToUINode(this.newWorPos, this.node.parent, this._curWorPos);
+      // [PERF Pkg-F bug fix] See UIWorldElement.updateRendering.
+      RenderScaleOpt.CompensateUIVec3(this._curWorPos);
       this.node.setPosition(this._curWorPos);
     }
   }

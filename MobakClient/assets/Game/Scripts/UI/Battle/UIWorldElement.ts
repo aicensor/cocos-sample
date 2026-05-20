@@ -12,6 +12,8 @@ import { User } from '../../Models/User';
 import { TweenPosition } from './Utils/Tween/TweenPosition';
 import { BattleGlobal } from './Utils/BattleGlobal';
 import { setPositionVec3IfChanged, setUniformScaleIfChanged } from './Utils/TransformOpt';
+import { RenderScaleOpt } from './Utils/RenderScaleOpt';
+import { VisibilityLODOpt } from './Utils/VisibilityLODOpt';
 const { ccclass, property } = _decorator;
 /**
  * 世界元素
@@ -32,7 +34,7 @@ export class UIWorldElement extends Component {
     public isExecute:boolean = false; //是否已经执行
     public type:number = 1; //1、 血条  2、飘字  3、掉落
     private currentSize:Size = new Size();
-    
+
 
     onLoad () {
       this.currentSize = view.getVisibleSize();
@@ -50,10 +52,29 @@ export class UIWorldElement extends Component {
            }
             this.isExecute = true;
             this.owner.node.parent.getWorldPosition(this.worldVec3);
+
+           // [PERF Pkg-O] Cheap world-space pre-cull. When the owner is
+           // clearly outside the camera frustum's ground projection, skip
+           // the expensive convertToUINode + CompensateUIVec3 + screen-rect
+           // test below entirely. The shared AABB is refreshed once per
+           // frame by UIWorldElementManager.updateRendering(). No-op when
+           // VisibilityLODOpt.ENABLED is false. Owner XZ is used because
+           // worldVec3.y is about to be mutated by the add3f below.
+           if (VisibilityLODOpt.isCulled(this.worldVec3.x, this.worldVec3.z)) {
+             if (this.node.active) this.node.active = false;
+             return;
+           }
+
            let pos = this.worldVec3.add3f(0, this.height, 0);
 
 
           this.cameraComponent.convertToUINode(pos, this.node.parent, this.uiVec3);
+          // [PERF Pkg-F bug fix] Under render-scale, Cocos's
+          // convertToUINode output is the correct local position
+          // multiplied by `scale` — see RenderScaleOpt.CompensateUIVec3
+          // for the derivation. One multiply per axis, no-op when
+          // Pkg-F is off or scale == 1.0.
+          RenderScaleOpt.CompensateUIVec3(this.uiVec3);
           // this.cameraComponent.camera.update();
 
           // [PERF Pkg-B/C] Off-screen short-circuit. The legacy code set

@@ -10,6 +10,7 @@ import { Node, Vec3, Vec2 } from "cc";
 import { DataManager } from "../../../Managers/DataManager";
 import { BattleGlobal } from "../Utils/BattleGlobal";
 import { TerrainYDiffCube } from "../Enities/TerrainYDiffCube";
+import { Constant } from "../../../../../Scripts/Utils/Constant";
 
 /**
  * 碰撞管理器
@@ -345,9 +346,25 @@ export class CollisionCheckManager{
     public CollisionCheck(creature:Creature, isPrediction=false, isUpdateRendering = true, isReadRenderValue = false){
         let myLogicRotation = isReadRenderValue ? creature.RenderRotation : creature.logicRotation;
         //和其它生物进行碰撞检测
+        // [PERF DIAG] When BattleGlobal.colliderIsOnForMinions is false,
+        // also skip iterations where the OTHER creature is a minion.
+        // Two reasons:
+        //   1. Minions skip their own MoveHandle collision pass, so
+        //      they're already non-blocking on their own behalf —
+        //      keeping them in the iteration here only buys us heroes
+        //      pushing against minion bodies (asymmetric, looks weird).
+        //   2. With 50+ minions on a map, this is the dominant cost
+        //      of every hero's CollisionCheck call. Skipping them
+        //      collapses the list to towers + heroes + crystals only.
+        // See BattleGlobal.colliderIsOnForMinions for the desync caveat.
+        const skipMinions = !BattleGlobal.colliderIsOnForMinions;
         for(let creature2 of this.creatureList){
-            if ((!creature.characterDefine.IsCollision && !creature2.characterDefine.IsCollision) 
-                //|| (creature.characterDefine.IsCollision && (creature.isTuiKaiing || creature.IsDisplacementing)) || (creature2.characterDefine.IsCollision && (creature2.isTuiKaiing || creature2.IsDisplacementing)) 
+            if (skipMinions
+                && creature2.characterDefine.Class == Constant.CharacterClass.Soldier) {
+                continue;
+            }
+            if ((!creature.characterDefine.IsCollision && !creature2.characterDefine.IsCollision)
+                //|| (creature.characterDefine.IsCollision && (creature.isTuiKaiing || creature.IsDisplacementing)) || (creature2.characterDefine.IsCollision && (creature2.isTuiKaiing || creature2.IsDisplacementing))
                || creature.IsDeath || creature2.IsDeath || creature.entityId == creature2.entityId){  //死亡或自己
                 continue;
             }

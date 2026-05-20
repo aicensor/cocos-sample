@@ -12,6 +12,8 @@ import { EventType } from '../Common/Event/EventType';
 import { PoolManager } from '../../Managers/PoolManager';
 import { UIDrops } from './UI/Drop/UIDrops';
 import { HashMap } from '../../../../Scripts/Utils/HashMap';
+import { VisibilityLODOpt } from './Utils/VisibilityLODOpt';
+import { BattleManager } from './Managers/BattleManager';
 const { ccclass, property } = _decorator;
 
 /**
@@ -47,7 +49,10 @@ export class UIWorldElementManager extends Component {
      * lands on the first in-match damage event as before (useful
      * for A/B testing or if the prewarm itself ever misbehaves).
      */
-    public static readonly PREWARM_POPUP_POOL: boolean = false;
+    // Runtime-mutable (was `readonly`). Flipped by PerfFlagsPanel.
+    // Note: this flag is consulted once in start(); toggling at runtime
+    // only affects subsequent battles, not the current one.
+    public static PREWARM_POPUP_POOL: boolean = false;
 
     @property(Node)
     public hpBarNode:Node;
@@ -353,6 +358,15 @@ export class UIWorldElementManager extends Component {
 
 
     public updateRendering(){
+        // [PERF Pkg-O] Refresh the visibility-LOD camera AABB once per
+        // render frame, BEFORE iterating elements. Each element's
+        // updateRendering() then does a single 4-compare AABB test
+        // against this shared cache, skipping convertToUINode for
+        // off-camera owners. No-op when VisibilityLODOpt is disabled.
+        VisibilityLODOpt.refreshBounds(
+            BattleManager.Instance ? BattleManager.Instance.cameraComponent : null,
+        );
+
         // [PERF Pkg-C] Walk the ordered list directly — replaces the
         // legacy for-in over uiWorldElementMap.data (Map-as-plain-object,
         // engine-defined iteration order, and a per-call HashMap.get()
