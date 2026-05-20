@@ -13,6 +13,7 @@ import { BattleGlobal } from "../Utils/BattleGlobal";
 import { LogicRenderConvert } from "../Utils/LogicRenderConvert";
 import { AIBase } from "./AIBase";
 import { BattleData } from "../Utils/BattleData";
+import { AITickStripeOpt } from "../Utils/AITickStripeOpt";
 import { NetConfig } from "../../../Network/NetConfig";
 import { DataManager } from "../../../Managers/DataManager";
 
@@ -56,31 +57,38 @@ export class AIFyt extends AIBase{
         this.KuangControl(); //框控制
 
         // iro add
-        if (this.IsEnemyBotInRange()) {
-            if (this.IsInProtectedTimeZone()) {
-                if (this.owner.attributes.HP.toNumber() < this.owner.attributes.MaxHP.toNumber() * 0.75) {
-                    this.owner.isImmunity = true;
+        // [PERF Pkg-P] Stripe the heavy IsEnemyBotInRange + SearchTarget
+        // walks. Cached isEnemyBotInRange / isImmunity / target carry
+        // over between stripe frames; the gate is a no-op when Pkg-P
+        // is off or STRIPE_COUNT == 1.
+        const runHeavy = AITickStripeOpt.shouldRunHeavy(this.owner.entityId, frameId);
+        if (runHeavy) {
+            if (this.IsEnemyBotInRange()) {
+                if (this.IsInProtectedTimeZone()) {
+                    if (this.owner.attributes.HP.toNumber() < this.owner.attributes.MaxHP.toNumber() * 0.75) {
+                        this.owner.isImmunity = true;
+                    } else {
+                        this.owner.isImmunity = false;
+                    }
+                    // this.isInProtectedTimeZone = true;
                 } else {
                     this.owner.isImmunity = false;
+                    this.isInProtectedTimeZone = false;
                 }
-                // this.isInProtectedTimeZone = true;
+                this.isEnemyBotInRange = true;
             } else {
-                this.owner.isImmunity = false;
-                this.isInProtectedTimeZone = false;
+                this.isEnemyBotInRange = false;
+                this.owner.isImmunity = true;
             }
-            this.isEnemyBotInRange = true;
-        } else {
-            this.isEnemyBotInRange = false;
-            this.owner.isImmunity = true;
         }
-        
+
         if(!this.owner.SkillMgr.ValidateSkillActionPlayEnd()){ //技能动作未播完
             return;
         }
-        
-        this.SearchTarget();  //查找目标
 
-
+        if (runHeavy) {
+            this.SearchTarget();  //查找目标
+        }
 
         if(this.aiState == Constant.AIState.idle){ //空闲
           this.IdleHandle(frameId);   //空闲处理

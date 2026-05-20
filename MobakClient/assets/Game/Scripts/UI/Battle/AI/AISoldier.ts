@@ -11,6 +11,7 @@ import { BattleGlobal } from "../Utils/BattleGlobal";
 import { Constant } from "../../../../../Scripts/Utils/Constant";
 import { LogicRenderConvert } from "../Utils/LogicRenderConvert";
 import { AIBase } from "./AIBase";
+import { AITickStripeOpt } from "../Utils/AITickStripeOpt";
 
 /**
  * ai小兵
@@ -32,7 +33,15 @@ export class AISoldier extends AIBase{
         if(!this.owner.SkillMgr.ValidateSkillActionPlayEnd()){ //技能动作未播完
             return;
         }
-        this.SearchTarget();  //查找目标
+        // [PERF Pkg-P] Stripe the heavy target search. When the package
+        // is off (default) or STRIPE_COUNT == 1, this gate is a no-op
+        // and SearchTarget runs every tick exactly like before. When
+        // striped, the action dispatch below keeps running every tick
+        // using the cached this.target / this.aiState — so movement,
+        // attack execution, and animation are unaffected.
+        if (AITickStripeOpt.shouldRunHeavy(this.owner.entityId, frameId)) {
+            this.SearchTarget();  //查找目标
+        }
         if(this.aiState == Constant.AIState.pathWay){  //寻路
           this.PathWay();  //寻路
         }else if(this.aiState == Constant.AIState.targetMove){ //向敌人移动

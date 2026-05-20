@@ -49,6 +49,7 @@ import { DesyncDetector } from "./DesyncDetector";
 import { LogicFrameDiagOpt } from "./LogicFrameDiagOpt";
 import { RenderScaleOpt } from "./RenderScaleOpt";
 import { VisibilityLODOpt } from "./VisibilityLODOpt";
+import { AITickStripeOpt } from "./AITickStripeOpt";
 // Imported only for the runtime camera reference used by RenderScale's
 // reapply path. This creates a module cycle (BattleManager → this file
 // → BattleManager), which is fine: the BattleManager identifier is only
@@ -222,6 +223,23 @@ export class PerfFlagsPanel {
             hint: "Skip convertToUINode for HP bars / damage popups / drops whose owner is off-camera. Pure render-side, no lockstep impact.",
             get: () => VisibilityLODOpt.ENABLED,
             set: (v) => { VisibilityLODOpt.ENABLED = v; },
+        },
+        {
+            kind: "bool",
+            key: "AITickStripeOpt.ENABLED",
+            label: "AI tick striping (Pkg-P)",
+            hint: "Stripe heavy AI target-search across multiple ticks (minions / towers / crystals). Lockstep-safe — stripe slot is derived from entityId + frameId. Adjust the stripe count below.",
+            get: () => AITickStripeOpt.ENABLED,
+            set: (v) => { AITickStripeOpt.ENABLED = v; },
+        },
+        {
+            kind: "number",
+            key: "AITickStripeOpt.STRIPE_COUNT",
+            label: "AI stripe count",
+            hint: "How many ticks to spread target search across. 1 = run every tick (no effect). 2 = half rate (50 ms latency at 20 Hz). 3 = third rate. Only consulted when AI tick striping is on.",
+            options: [1, 2, 3, 4],
+            get: () => AITickStripeOpt.STRIPE_COUNT,
+            set: (v) => { AITickStripeOpt.STRIPE_COUNT = Math.max(1, Math.round(v)); },
         },
         {
             // [PERF DIAG] Single-client perf-bisection flag. When ticked,

@@ -12,6 +12,7 @@ import { BattleGlobal } from "../Utils/BattleGlobal";
 import { LogicRenderConvert } from "../Utils/LogicRenderConvert";
 import { AIBase } from "./AIBase";
 import { ShapeType } from "../enums/ShapeType";
+import { AITickStripeOpt } from "../Utils/AITickStripeOpt";
 
 /**
  * ai水晶
@@ -44,23 +45,33 @@ export class AIShuiJin extends AIBase{
  
     public LogicUpdate(frameId: number) {
         super.LogicUpdate(frameId);
-        if(this.owner.IsDeath){ 
+        if(this.owner.IsDeath){
             return;
         }
         this.KuangControl(); //框控制
 
         // iro add
-        if (this.IsEnemyBotInRange()) {
-            this.RemoveImmunity();
-        } else {
-            this.SetImmunitiy();
+        // [PERF Pkg-P] Stripe the heavy creature-list walks (immunity
+        // check + target search). When the gate skips, the previous
+        // tick's immunity / target values stay in effect — at the
+        // default STRIPE_COUNT=2, that's up to 50 ms of lag in
+        // immunity flipping, which is well below human perception.
+        const runHeavy = AITickStripeOpt.shouldRunHeavy(this.owner.entityId, frameId);
+        if (runHeavy) {
+            if (this.IsEnemyBotInRange()) {
+                this.RemoveImmunity();
+            } else {
+                this.SetImmunitiy();
+            }
         }
 
         if(!this.owner.SkillMgr.ValidateSkillActionPlayEnd()){ //技能动作未播完
             return;
         }
-        
-        this.SearchTarget();  //查找目标
+
+        if (runHeavy) {
+            this.SearchTarget();  //查找目标
+        }
         if(this.aiState == Constant.AIState.idle){ //空闲
           this.IdleHandle(frameId);   //空闲处理
         }
